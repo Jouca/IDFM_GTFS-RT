@@ -112,6 +112,8 @@ public class TripUpdateGenerator {
 
     /** Status value indicating a missed stop in SIRI Lite data */
     private static final String STATUS_MISSED = "MISSED";
+    /** A call that is not planned (e.g. on-demand service that has not been requested): no passage to predict. */
+    private static final String STATUS_NOT_EXPECTED = "NOT_EXPECTED";
 
     /** SIRI Lite JSON field name for operator reference */
     private static final String FIELD_OPERATOR_REF = "OperatorRef";
@@ -153,6 +155,9 @@ public class TripUpdateGenerator {
     /** Journeys not published because their reported delay was implausible (reset and logged every cycle). */
     private final java.util.concurrent.atomic.AtomicInteger implausibleDelayDrops =
             new java.util.concurrent.atomic.AtomicInteger();
+
+    /** Judges whether a SIRI payload can be trusted (volume guard) and when to publish without real-time data. */
+    private final SiriHealth siriHealth = new SiriHealth();
 
     /** Cache for parsed ISO 8601 timestamps to avoid repeated parsing operations */
     private final Map<String, Long> parsedTimeCache = new ConcurrentHashMap<>();
@@ -352,9 +357,34 @@ public class TripUpdateGenerator {
         currentEpochSecond = Instant.now().atZone(ZONE_ID).toEpochSecond();
 
         // Fetch SiriLite data
-        JsonNode siriLiteData = SiriLiteFetcher.fetchSiriLiteData();
+        JsonNode siriLiteData;
+        boolean degraded = false;
+        try {
+            siriLiteData = SiriLiteFetcher.fetchSiriLiteData();
+        } catch (Exception e) {
+            if (!siriHealth.onFetchFailure()) {
+                throw e; // a short outage: keep serving the last feed, the caller logs the error
+            }
+            // A long outage: stop serving predictions that are a quarter of an hour old
+            System.out.println("[Trips] SIRI unavailable for " + siriHealth.failuresInARow()
+                    + " cycles in a row: publishing without real-time data.");
+            tripStates.clear();
+            vehicleToTrip.clear();
+            blacklistedMatchCache.clear();
+            siriLiteData = SiriHealth.emptyPayload();
+            degraded = true;
+        }
 
-        saveSiriLiteDataToFile(siriLiteData, "sirilite_data.json");
+        if (!degraded) {
+            int journeys = SiriHealth.journeyCount(siriLiteData);
+            if (siriHealth.onPayload(journeys) == SiriHealth.Verdict.HOLD) {
+                System.out.println("[Trips] SIRI payload held back: " + journeys + " journeys against a recent median of "
+                        + siriHealth.median() + " (" + siriHealth.heldInARow() + "/" + SiriHealth.MAX_HOLD_CYCLES
+                        + "); the previous feed stays published.");
+                return;
+            }
+            saveSiriLiteDataToFile(siriLiteData, "sirilite_data.json");
+        }
 
         // Check if object_codes_extension table exists in SQLite database
         if (!TripFinder.checkIfObjectCodesExtensionTableExists()) {
@@ -1555,7 +1585,11 @@ public class TripUpdateGenerator {
             return null;
         }
 
-        String lineId = "IDFM:" + entity.get("LineRef").get(FIELD_VALUE).asText().split(":")[3];
+        String lineCode = refCode(entity.path("LineRef").path(FIELD_VALUE).asText(null));
+        if (lineCode == null) {
+            return null;
+        }
+        String lineId = "IDFM:" + lineCode;
         String vehicleId = entity.get("DatedVehicleJourneyRef").get(FIELD_VALUE).asText();
 
         DirectionInfo directionInfo = extractDirectionInfo(entity, vehicleId);
@@ -1770,16 +1804,10 @@ public class TripUpdateGenerator {
      * @return true if the operator is blacklisted, false otherwise
      */
     private boolean isOperatorBlacklisted(JsonNode entity) {
-        if (!entity.has(FIELD_OPERATOR_REF)) {
+        String operatorId = operatorIdOf(entity);
+        if (operatorId == null) {
             return false;
         }
-
-        JsonNode operatorRef = entity.get(FIELD_OPERATOR_REF);
-        if (!operatorRef.has(FIELD_VALUE)) {
-            return false;
-        }
-
-        String operatorId = operatorRef.get(FIELD_VALUE).asText();
 
         // Check for exact matches or wildcard patterns
         for (String blacklistedPattern : OPERATOR_BLACKLIST) {
@@ -1933,11 +1961,9 @@ public class TripUpdateGenerator {
         int direction = determineDirection(entity);
         Integer fallbackDirectionId = (direction != -1) ? direction : null;
 
-        if (entity.get(FIELD_JOURNEY_NOTE) != null &&
-                entity.get(FIELD_JOURNEY_NOTE).size() > 0 &&
-                entity.get(FIELD_JOURNEY_NOTE).get(0).get(FIELD_VALUE) != null &&
-                entity.get(FIELD_JOURNEY_NOTE).get(0).get(FIELD_VALUE).asText().matches("^[A-Z]{4}$")) {
-            journeyNote = entity.get(FIELD_JOURNEY_NOTE).get(0).get(FIELD_VALUE).asText();
+        String missionCode = missionCodeOf(entity);
+        if (missionCode != null) {
+            journeyNote = missionCode;
         } else {
             directionIdForMatching = fallbackDirectionId;
         }
@@ -1957,14 +1983,72 @@ public class TripUpdateGenerator {
     }
 
     /**
+     * The identifier part of a SIRI reference such as {@code STIF:StopPoint:Q:488003:} (so {@code 488003}), or
+     * {@code null} when the reference does not have that shape. IDFM's new format carries some references that are
+     * not colon-separated at all (a bare hash for a tram's {@code DestinationRef}): those must not make the whole
+     * journey fail, only the piece of information that cannot be resolved.
+     */
+    static String refCode(String ref) {
+        if (ref == null) {
+            return null;
+        }
+        String[] parts = ref.split(":");
+        return parts.length > 3 && !parts[3].isEmpty() ? parts[3] : null;
+    }
+
+    private static final java.util.regex.Pattern MISSION_CODE = java.util.regex.Pattern.compile("[A-Z]{4}");
+    private static final java.util.regex.Pattern MISSION_FROM_PATTERN_REF =
+            java.util.regex.Pattern.compile("JourneyPattern::([A-Z]{4}):");
+
+    /**
+     * The four-letter mission code of a train ({@code PADA}, {@code UZEL}...), used to tell trains apart when
+     * matching. IDFM's new format drops {@code JourneyNote} and carries it in {@code JourneyPatternName}
+     * ({@code "PADA"}) and inside {@code JourneyPatternRef} ({@code SNCF_MAGENTA_PRD:JourneyPattern::PADA:LOC}); the
+     * old tag is kept as the last resort while both formats may coexist. The values are read whether IDFM wraps
+     * them in an array or gives the object directly.
+     *
+     * @return the code, or {@code null} when the journey carries none
+     */
+    static String missionCodeOf(JsonNode entity) {
+        String name = siriValue(entity.path("JourneyPatternName"), "");
+        if (MISSION_CODE.matcher(name).matches()) {
+            return name;
+        }
+        java.util.regex.Matcher fromRef = MISSION_FROM_PATTERN_REF
+                .matcher(siriValue(entity.path("JourneyPatternRef"), ""));
+        if (fromRef.find()) {
+            return fromRef.group(1);
+        }
+        String note = siriValue(entity.path(FIELD_JOURNEY_NOTE), "");
+        return MISSION_CODE.matcher(note).matches() ? note : null;
+    }
+
+    /**
+     * The operator of a journey, as {@code OperatorRef} gives it ({@code MeC_Bus_PC:Operator::1056:}). The new
+     * IDFM format no longer sends {@code OperatorRef} for the journeys it carries, so when it is absent the operator
+     * is rebuilt from the producer prefix of {@code DatedVehicleJourneyRef}
+     * ({@code MeC_Bus_PC:VehicleJourney::...} gives {@code MeC_Bus_PC:Operator:}), which is what the blacklist
+     * patterns ({@code MeC_Bus_PC:Operator:*}) match on.
+     */
+    static String operatorIdOf(JsonNode entity) {
+        JsonNode operatorRef = entity.path(FIELD_OPERATOR_REF).path(FIELD_VALUE);
+        if (!operatorRef.isMissingNode() && !operatorRef.asText().isEmpty()) {
+            return operatorRef.asText();
+        }
+        String journeyRef = entity.path("DatedVehicleJourneyRef").path(FIELD_VALUE).asText("");
+        int colon = journeyRef.indexOf(':');
+        return colon > 0 ? journeyRef.substring(0, colon) + ":Operator:" : null;
+    }
+
+    /**
      * Extracts and resolves the destination ID from SIRI Lite entity.
      * 
      * @param entity the SIRI Lite entity
      * @return the resolved destination ID, or null if not found
      */
     private String extractDestinationId(JsonNode entity) {
-        String destinationIdCode = entity.get("DestinationRef").get(FIELD_VALUE).asText().split(":")[3];
-        return TripFinder.resolveStopId(destinationIdCode);
+        String destinationIdCode = refCode(entity.path("DestinationRef").path(FIELD_VALUE).asText(null));
+        return destinationIdCode == null ? null : TripFinder.resolveStopId(destinationIdCode);
     }
 
     /**
@@ -1976,7 +2060,9 @@ public class TripUpdateGenerator {
     private List<org.jouca.idfm_gtfs_rt.records.EstimatedCall> buildEstimatedCallList(List<JsonNode> estimatedCalls) {
         List<org.jouca.idfm_gtfs_rt.records.EstimatedCall> estimatedCallList = new ArrayList<>();
         for (JsonNode call : estimatedCalls) {
-            String stopCode = call.get(FIELD_STOP_POINT_REF).get(FIELD_VALUE).asText().split(":")[3];
+            String stopCode = refCode(call.path(FIELD_STOP_POINT_REF).path(FIELD_VALUE).asText(null));
+            if (stopCode == null)
+                continue;
             String stopId = TripFinder.resolveStopId(stopCode);
             if (stopId == null)
                 continue;
@@ -2001,7 +2087,9 @@ public class TripUpdateGenerator {
         List<org.jouca.idfm_gtfs_rt.records.EstimatedCall> aimedCalls = new ArrayList<>();
         boolean anyAimed = false;
         for (JsonNode call : estimatedCalls) {
-            String stopCode = call.get(FIELD_STOP_POINT_REF).get(FIELD_VALUE).asText().split(":")[3];
+            String stopCode = refCode(call.path(FIELD_STOP_POINT_REF).path(FIELD_VALUE).asText(null));
+            if (stopCode == null)
+                continue;
             String stopId = TripFinder.resolveStopId(stopCode);
             if (stopId == null)
                 continue;
@@ -2325,7 +2413,9 @@ public class TripUpdateGenerator {
             if (!call.has(FIELD_STOP_POINT_REF)) {
                 continue;
             }
-            String stopCode = call.get(FIELD_STOP_POINT_REF).get(FIELD_VALUE).asText().split(":")[3];
+            String stopCode = refCode(call.path(FIELD_STOP_POINT_REF).path(FIELD_VALUE).asText(null));
+            if (stopCode == null)
+                continue;
             if (destinationId.equals(TripFinder.resolveStopId(stopCode))) {
                 return i;
             }
@@ -2463,8 +2553,8 @@ public class TripUpdateGenerator {
     boolean checkStopIntegrity(JsonNode entity) {
         // Check if the stop is a integer
         if (entity.has(FIELD_STOP_POINT_REF) && entity.get(FIELD_STOP_POINT_REF).has(FIELD_VALUE)) {
-            String stopPointRef = entity.get(FIELD_STOP_POINT_REF).get(FIELD_VALUE).asText().split(":")[3];
-            return stopPointRef.matches("\\d+"); // Check if the stop ID is an integer
+            String stopPointRef = refCode(entity.path(FIELD_STOP_POINT_REF).path(FIELD_VALUE).asText(null));
+            return stopPointRef != null && stopPointRef.matches("\\d+"); // Check if the stop ID is an integer
         }
 
         return false; // Default to false if the check fails
@@ -2572,8 +2662,8 @@ public class TripUpdateGenerator {
             List<String> stopTimeUpdates, long anchorDelay) {
         // Emit SKIPPED for MISSED/CANCELLED stops even if their times are in the past
         if (hasSkippedStatus(estimatedCall)) {
-            String stopId = TripFinder
-                    .resolveStopId(estimatedCall.get(FIELD_STOP_POINT_REF).get(FIELD_VALUE).asText().split(":")[3]);
+            String stopCode = refCode(estimatedCall.path(FIELD_STOP_POINT_REF).path(FIELD_VALUE).asText(null));
+            String stopId = stopCode == null ? null : TripFinder.resolveStopId(stopCode);
             if (stopId == null)
                 return;
             String stopSequence = TripFinder.findStopSequence(tripId, stopId, stopTimeUpdates);
@@ -2587,13 +2677,18 @@ public class TripUpdateGenerator {
             return;
         }
 
+        // A call that is not expected is not served unless requested: publish no prediction for it
+        if (hasStatus(estimatedCall, STATUS_NOT_EXPECTED)) {
+            return;
+        }
+
         // Skip if times are in the past
         if (isEstimatedCallInPast(estimatedCall)) {
             return;
         }
 
-        String stopId = TripFinder
-                .resolveStopId(estimatedCall.get(FIELD_STOP_POINT_REF).get(FIELD_VALUE).asText().split(":")[3]);
+        String stopCode = refCode(estimatedCall.path(FIELD_STOP_POINT_REF).path(FIELD_VALUE).asText(null));
+        String stopId = stopCode == null ? null : TripFinder.resolveStopId(stopCode);
         if (stopId == null)
             return;
 
@@ -2629,6 +2724,11 @@ public class TripUpdateGenerator {
                 (estimatedCall.get(FIELD_ARRIVAL_STATUS).asText().contains(STATUS_CANCELLED) ||
                         estimatedCall.get(FIELD_ARRIVAL_STATUS).asText().contains(STATUS_MISSED));
         return departureMissedOrCancelled || arrivalMissedOrCancelled;
+    }
+
+    private boolean hasStatus(JsonNode estimatedCall, String status) {
+        return status.equals(estimatedCall.path(FIELD_ARRIVAL_STATUS).asText(null))
+                || status.equals(estimatedCall.path(FIELD_DEPARTURE_STATUS).asText(null));
     }
 
     private boolean isEstimatedCallInPast(JsonNode estimatedCall) {
@@ -3029,7 +3129,9 @@ public class TripUpdateGenerator {
             for (JsonNode call : callsNode) {
                 if (!checkStopIntegrity(call))
                     continue;
-                String stopCode = call.get(FIELD_STOP_POINT_REF).get(FIELD_VALUE).asText().split(":")[3];
+                String stopCode = refCode(call.path(FIELD_STOP_POINT_REF).path(FIELD_VALUE).asText(null));
+                if (stopCode == null)
+                    continue;
                 String stopId = refData.codeToStopId().get(stopCode);
                 if (stopId == null)
                     continue;
@@ -3413,7 +3515,11 @@ public class TripUpdateGenerator {
         // from.
         Map<String, List<JsonNode>> entitiesByLineDirection = new java.util.LinkedHashMap<>();
         for (JsonNode entity : blacklistedEntities) {
-            String lineId = "IDFM:" + entity.get("LineRef").get(FIELD_VALUE).asText().split(":")[3];
+            String lineCode = refCode(entity.path("LineRef").path(FIELD_VALUE).asText(null));
+            if (lineCode == null) {
+                continue;
+            }
+            String lineId = "IDFM:" + lineCode;
             int direction = determineDirection(entity);
             String key = lineId + "|" + (direction != -1 ? String.valueOf(direction) : "");
             entitiesByLineDirection.computeIfAbsent(key, k -> new ArrayList<>()).add(entity);
@@ -3626,7 +3732,9 @@ public class TripUpdateGenerator {
             if (!call.has(FIELD_STOP_POINT_REF))
                 continue;
 
-            String stopCode = call.get(FIELD_STOP_POINT_REF).get(FIELD_VALUE).asText().split(":")[3];
+            String stopCode = refCode(call.path(FIELD_STOP_POINT_REF).path(FIELD_VALUE).asText(null));
+            if (stopCode == null)
+                continue;
             String stopId = TripFinder.resolveStopId(stopCode);
             if (stopId == null)
                 continue;
@@ -3936,6 +4044,14 @@ public class TripUpdateGenerator {
             JsonNode quayRef = estimatedCall.path(field).path(FIELD_EXPECTED_QUAY_REF).path(FIELD_VALUE);
             if (quayRef.isMissingNode()) continue;
             String[] parts = quayRef.asText().split(":");
+            if (parts.length >= 4 && parts[3].matches("\\d+")) {
+                return "IDFM:" + parts[3];
+            }
+        }
+        // The PRIM documentation also lists ExpectedQuayRef directly on the call
+        JsonNode directQuay = estimatedCall.path(FIELD_EXPECTED_QUAY_REF).path(FIELD_VALUE);
+        if (!directQuay.isMissingNode()) {
+            String[] parts = directQuay.asText().split(":");
             if (parts.length >= 4 && parts[3].matches("\\d+")) {
                 return "IDFM:" + parts[3];
             }

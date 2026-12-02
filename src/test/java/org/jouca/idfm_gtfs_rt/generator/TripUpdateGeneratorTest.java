@@ -330,10 +330,8 @@ class TripUpdateGeneratorTest {
         
         JsonNode entity = objectMapper.readTree(entityJson);
         
-        // This should throw an ArrayIndexOutOfBoundsException when splitting
-        assertThrows(ArrayIndexOutOfBoundsException.class, () -> {
-            generator.checkStopIntegrity(entity);
-        });
+        // A reference without an identifier is not a valid stop: rejected, no longer an ArrayIndexOutOfBoundsException
+        assertFalse(generator.checkStopIntegrity(entity));
     }
 
     @Test
@@ -2827,5 +2825,124 @@ class TripUpdateGeneratorTest {
     void tripDelayedBetweenTwoAndThreeHoursStillBelongsToYesterdaysServiceDay() {
         // 23:34 trip running at 02:25 the next morning, 2h51 late (real T9 case, one hour beyond the old window)
         assertEquals("20261103", TripUpdateGenerator.serviceDateFor(parisAt("2026-11-04T02:25:00"), 84870, 86100));
+    }
+
+    // --- IDFM SIRI Lite 2.1 (December 2026): tolerance of the new format ---
+
+    @Test
+    void refCodeReadsTheIdentifierOfAColonSeparatedReferenceAndReturnsNullOtherwise() {
+        assertEquals("488003", TripUpdateGenerator.refCode("STIF:StopPoint:Q:488003:"));
+        assertEquals("43238", TripUpdateGenerator.refCode("STIF:StopArea:SP:43238:"));
+        // real RCASO_T12 DestinationRef: a bare hash, which used to throw ArrayIndexOutOfBoundsException
+        assertNull(TripUpdateGenerator.refCode("ddf9f5725e1b31f77d2be6015a4cdfd0040a742c"));
+        assertNull(TripUpdateGenerator.refCode("A:B:C"));
+        assertNull(TripUpdateGenerator.refCode("STIF:StopPoint:Q::"));
+        assertNull(TripUpdateGenerator.refCode(null));
+    }
+
+    @Test
+    void aDestinationReferenceThatIsNotParseableMeansDestinationUnknownNotAFailure() throws Exception {
+        java.lang.reflect.Method m = TripUpdateGenerator.class.getDeclaredMethod("extractDestinationId", JsonNode.class);
+        m.setAccessible(true);
+        JsonNode entity = objectMapper.readTree("{\"DestinationRef\":{\"value\":\"ddf9f5725e1b31f77d2be6015a4cdfd0040a742c\"}}");
+        assertNull(m.invoke(generator, entity));
+        assertNull(m.invoke(generator, objectMapper.readTree("{}")), "no DestinationRef at all");
+    }
+
+    @Test
+    void stopIntegrityRejectsAReferenceWithoutAnIdentifierInsteadOfThrowing() throws Exception {
+        assertFalse(generator.checkStopIntegrity(objectMapper.readTree("{\"StopPointRef\":{\"value\":\"abc123\"}}")));
+        assertTrue(generator.checkStopIntegrity(objectMapper.readTree("{\"StopPointRef\":{\"value\":\"STIF:StopPoint:Q:472594:\"}}")));
+    }
+
+    @Test
+    void missionCodeComesFromJourneyPatternNameWhetherAnObjectOrAnArray() throws Exception {
+        // the PRIM documentation's example: a train of mission PADA
+        assertEquals("PADA", TripUpdateGenerator.missionCodeOf(objectMapper.readTree(
+            "{\"JourneyPatternName\":{\"value\":\"PADA\"}}")));
+        assertEquals("PADA", TripUpdateGenerator.missionCodeOf(objectMapper.readTree(
+            "{\"JourneyPatternName\":[{\"value\":\"PADA\"}]}")));
+    }
+
+    @Test
+    void missionCodeFallsBackOnTheJourneyPatternRefThenOnTheOldJourneyNote() throws Exception {
+        assertEquals("PADA", TripUpdateGenerator.missionCodeOf(objectMapper.readTree(
+            "{\"JourneyPatternRef\":{\"value\":\"SNCF_MAGENTA_PRD:JourneyPattern::PADA:LOC\"}}")));
+        assertEquals("UZEL", TripUpdateGenerator.missionCodeOf(objectMapper.readTree(
+            "{\"JourneyNote\":[{\"value\":\"UZEL\"}]}")));
+        assertEquals("PADA", TripUpdateGenerator.missionCodeOf(objectMapper.readTree(
+            "{\"JourneyPatternName\":{\"value\":\"PADA\"},\"JourneyNote\":[{\"value\":\"UZEL\"}]}")),
+            "the new tag wins over the old one");
+    }
+
+    @Test
+    void valuesThatAreNotAFourLetterMissionCodeAreIgnored() throws Exception {
+        assertNull(TripUpdateGenerator.missionCodeOf(objectMapper.readTree("{\"JourneyNote\":[{\"value\":\"L1601P4\"}]}")));
+        assertNull(TripUpdateGenerator.missionCodeOf(objectMapper.readTree("{\"JourneyPatternName\":{\"value\":\"164864\"}}")));
+        assertNull(TripUpdateGenerator.missionCodeOf(objectMapper.readTree("{}")));
+    }
+
+    @Test
+    void theMissionCodeStillDrivesTheMatchingInfoOfAJourneyInTheNewFormat() throws Exception {
+        java.lang.reflect.Method m = TripUpdateGenerator.class.getDeclaredMethod("extractDirectionInfo", JsonNode.class, String.class);
+        m.setAccessible(true);
+        JsonNode entity = objectMapper.readTree("""
+            {"DirectionRef":{"value":"Retour"},
+             "DatedVehicleJourneyRef":{"value":"SNCF_MAGENTA_PRD:VehicleJourney::8adf1824-1a1c-428b-abbf-7f22d5704b3f:LOC"},
+             "JourneyPatternRef":{"value":"SNCF_MAGENTA_PRD:JourneyPattern::PADA:LOC"},
+             "JourneyPatternName":{"value":"PADA"}}
+            """);
+        Object info = m.invoke(generator, entity, "SNCF_MAGENTA_PRD:VehicleJourney::8adf1824-1a1c-428b-abbf-7f22d5704b3f:LOC");
+        java.lang.reflect.Method note = info.getClass().getDeclaredMethod("journeyNote");
+        note.setAccessible(true);
+        assertEquals("PADA", note.invoke(info));
+    }
+
+    @Test
+    void operatorFallsBackOnTheProducerPrefixOfTheJourneyReferenceWhenOperatorRefIsGone() throws Exception {
+        assertEquals("MeC_Bus_PC:Operator::1056:", TripUpdateGenerator.operatorIdOf(objectMapper.readTree(
+            "{\"OperatorRef\":{\"value\":\"MeC_Bus_PC:Operator::1056:\"}}")));
+        assertEquals("MeC_Bus_PC:Operator:", TripUpdateGenerator.operatorIdOf(objectMapper.readTree(
+            "{\"DatedVehicleJourneyRef\":{\"value\":\"MeC_Bus_PC:VehicleJourney::20261201.124.R.C01251:LOC\"}}")));
+        assertNull(TripUpdateGenerator.operatorIdOf(objectMapper.readTree("{}")));
+    }
+
+    @Test
+    void aBlacklistedProducerIsStillRoutedToTheTrajectoryPathWithoutOperatorRef() throws Exception {
+        java.lang.reflect.Method m = TripUpdateGenerator.class.getDeclaredMethod("isOperatorBlacklisted", JsonNode.class);
+        m.setAccessible(true);
+        assertTrue((boolean) m.invoke(generator, objectMapper.readTree(
+            "{\"DatedVehicleJourneyRef\":{\"value\":\"MeC_Bus_PC:VehicleJourney::20261201.124.R.C01251:LOC\"}}")));
+        assertTrue((boolean) m.invoke(generator, objectMapper.readTree(
+            "{\"OperatorRef\":{\"value\":\"MeC_Bus_PC:Operator::1056:\"}}")), "the old format still works");
+        assertFalse((boolean) m.invoke(generator, objectMapper.readTree(
+            "{\"DatedVehicleJourneyRef\":{\"value\":\"SNCF_MAGENTA_PRD:VehicleJourney::8adf1824:LOC\"}}")));
+    }
+
+    @Test
+    void aCallThatIsNotExpectedGetsNoPredictionAtAll() throws Exception {
+        java.lang.reflect.Method m = TripUpdateGenerator.class.getDeclaredMethod("processEstimatedCall",
+            JsonNode.class, com.google.transit.realtime.GtfsRealtime.TripUpdate.Builder.class, String.class,
+            java.util.List.class, long.class);
+        m.setAccessible(true);
+        var tu = com.google.transit.realtime.GtfsRealtime.TripUpdate.newBuilder();
+        JsonNode call = objectMapper.readTree("""
+            {"StopPointRef":{"value":"STIF:StopPoint:Q:488003:"},"ArrivalStatus":"NOT_EXPECTED",
+             "AimedArrivalTime":"2026-12-01T23:20:00.000Z","ExpectedArrivalTime":"2026-12-01T23:20:00.000Z"}
+            """);
+        m.invoke(generator, call, tu, "trip", new java.util.ArrayList<String>(), Long.MIN_VALUE);
+        assertEquals(0, tu.getStopTimeUpdateCount());
+    }
+
+    @Test
+    void expectedQuayRefIsReadFromTheStopAssignmentAndFromTheCallItself() throws Exception {
+        java.lang.reflect.Method m = TripUpdateGenerator.class.getDeclaredMethod("resolveQuayStopId", JsonNode.class);
+        m.setAccessible(true);
+        assertEquals("IDFM:472594", m.invoke(generator, objectMapper.readTree(
+            "{\"DepartureStopAssignment\":{\"ExpectedQuayRef\":{\"value\":\"STIF:StopPoint:Q:472594:\"}}}")),
+            "the location of the PRIM example");
+        assertEquals("IDFM:472594", m.invoke(generator, objectMapper.readTree(
+            "{\"ExpectedQuayRef\":{\"value\":\"STIF:StopPoint:Q:472594:\"}}")),
+            "the location of the PRIM dictionary");
     }
 }
