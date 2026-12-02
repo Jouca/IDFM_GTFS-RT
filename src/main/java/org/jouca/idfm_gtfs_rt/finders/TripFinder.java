@@ -678,12 +678,36 @@ public class TripFinder {
      *
      * @param vehicleRef the raw DatedVehicleJourneyRef value from SIRI
      * @param routeId    the expected GTFS route ID (used to validate the match)
+     * <p>When the id is not at the end of any {@code trip_id}, it is looked up in {@code trip_short_name}
+     * (unique match only), see {@link #findTripIdByVehicleRef(Connection, String, String)}.
+     *
      * @return the matching trip_id, or {@code null} if not found or on DB error
      */
     public static String findTripIdByVehicleRef(String vehicleRef, String routeId) {
         if (vehicleRef == null || vehicleRef.isEmpty() || routeId == null) {
             return null;
         }
+        try (Connection conn = dataSource.getConnection()) {
+            return findTripIdByVehicleRef(conn, vehicleRef, routeId);
+        } catch (SQLException e) {
+            logger.warn("findTripIdByVehicleRef error for vehicleRef={}: {}", vehicleRef, e.getMessage());
+        }
+        return null;
+    }
+
+    /**
+     * Same lookup on a given connection (so that it can be exercised on a small in-memory database).
+     *
+     * <p>Two places can hold the SIRI id, tried in this order:
+     * <ol>
+     *   <li>the end of {@code trip_id} (e.g. {@code IDFM:KSOE:6171304}, {@code IDFM:TN:SNCF:<uuid>});</li>
+     *   <li>{@code trip_short_name}, for the producers whose GTFS {@code trip_id} is an opaque
+     *       {@code IDFM:stif:local-273741-C02565-73893} and carries the operator's course number only there. It
+     *       is accepted only when exactly one trip of the route has that short name: two would be an ambiguity
+     *       (the same name on different days or patterns) that the time-based matching has to settle.</li>
+     * </ol>
+     */
+    static String findTripIdByVehicleRef(Connection conn, String vehicleRef, String routeId) throws SQLException {
         // SIRI wraps the actual ID as "<OPERATOR>:VehicleJourney::<id>:LOC"; the id is the
         // segment right before the trailing "LOC" marker, not the whole wrapped string.
         String[] parts = vehicleRef.split(":");
@@ -691,9 +715,8 @@ public class TripFinder {
         if (id.isEmpty()) {
             return null;
         }
-        String query = "SELECT trip_id FROM trips WHERE trip_id LIKE ? AND route_id = ?";
-        try (Connection conn = dataSource.getConnection();
-             PreparedStatement stmt = conn.prepareStatement(query)) {
+        try (PreparedStatement stmt = conn.prepareStatement(
+                "SELECT trip_id FROM trips WHERE trip_id LIKE ? AND route_id = ?")) {
             stmt.setString(1, "%" + id);
             stmt.setString(2, routeId);
             try (ResultSet rs = stmt.executeQuery()) {
@@ -704,10 +727,22 @@ public class TripFinder {
                     }
                 }
             }
-        } catch (SQLException e) {
-            logger.warn("findTripIdByVehicleRef error for vehicleRef={}: {}", vehicleRef, e.getMessage());
         }
-        return null;
+        try (PreparedStatement stmt = conn.prepareStatement(
+                "SELECT trip_id FROM trips WHERE trip_short_name = ? AND route_id = ? LIMIT 2")) {
+            stmt.setString(1, id);
+            stmt.setString(2, routeId);
+            try (ResultSet rs = stmt.executeQuery()) {
+                String only = null;
+                while (rs.next()) {
+                    if (only != null) {
+                        return null; // ambiguous: leave it to the time-based matching
+                    }
+                    only = rs.getString("trip_id");
+                }
+                return only;
+            }
+        }
     }
 
     /**

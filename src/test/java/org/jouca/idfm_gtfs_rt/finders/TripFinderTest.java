@@ -208,4 +208,63 @@ class TripFinderTest {
         assertFalse(TripFinder.endsWithWholeId("IDFM:X:1", "22"));
         assertFalse(TripFinder.endsWithWholeId(null, "1"));
     }
+
+    // --- matching a SIRI vehicle journey to a GTFS trip through its id or its trip_short_name ---
+
+    private static java.sql.Connection tripsDb(String... rows) throws Exception {
+        java.sql.Connection c = java.sql.DriverManager.getConnection("jdbc:sqlite::memory:");
+        try (java.sql.Statement st = c.createStatement()) {
+            st.execute("CREATE TABLE trips (trip_id TEXT, route_id TEXT, trip_short_name TEXT)");
+            for (String r : rows) { // "trip_id|route_id|short_name"
+                String[] p = r.split("\\|", -1);
+                try (java.sql.PreparedStatement ps = c.prepareStatement("INSERT INTO trips VALUES (?,?,?)")) {
+                    ps.setString(1, p[0]); ps.setString(2, p[1]); ps.setString(3, p[2].isEmpty() ? null : p[2]);
+                    ps.executeUpdate();
+                }
+            }
+        }
+        return c;
+    }
+
+    @Test
+    void theSiriIdAtTheEndOfTheTripIdStillWins() throws Exception {
+        try (java.sql.Connection c = tripsDb(
+                "IDFM:KSOE:6171304|IDFM:C1|", "IDFM:stif:local-1-C1-9|IDFM:C1|6171304")) {
+            assertEquals("IDFM:KSOE:6171304",
+                TripFinder.findTripIdByVehicleRef(c, "034_KSOE:VehicleJourney::6171304:LOC", "IDFM:C1"));
+        }
+    }
+
+    @Test
+    void anOpaqueTripIdIsFoundThroughItsTripShortName() throws Exception {
+        // real case: 034_KSOE journey 6395702 is GTFS trip IDFM:stif:local-273741-C02565-73893, short name 6395702
+        try (java.sql.Connection c = tripsDb(
+                "IDFM:stif:local-273741-C02565-73893|IDFM:C02565|6395702",
+                "IDFM:stif:local-273741-C02565-73894|IDFM:C02565|6395703")) {
+            assertEquals("IDFM:stif:local-273741-C02565-73893",
+                TripFinder.findTripIdByVehicleRef(c, "034_KSOE:VehicleJourney::6395702:LOC", "IDFM:C02565"));
+        }
+    }
+
+    @Test
+    void aShortNameSharedByTwoTripsOfTheRouteIsAmbiguousAndLeftToTheTimeBasedMatching() throws Exception {
+        try (java.sql.Connection c = tripsDb(
+                "IDFM:stif:local-1-C2-1|IDFM:C2|55", "IDFM:stif:local-1-C2-2|IDFM:C2|55")) {
+            assertNull(TripFinder.findTripIdByVehicleRef(c, "X:VehicleJourney::55:LOC", "IDFM:C2"));
+        }
+    }
+
+    @Test
+    void theShortNameOfAnotherRouteIsNeverUsed() throws Exception {
+        try (java.sql.Connection c = tripsDb("IDFM:stif:local-1-C9-1|IDFM:C9|6395702")) {
+            assertNull(TripFinder.findTripIdByVehicleRef(c, "034_KSOE:VehicleJourney::6395702:LOC", "IDFM:C02565"));
+        }
+    }
+
+    @Test
+    void aJourneyKnownByNeitherItsIdNorItsShortNameIsNotMatched() throws Exception {
+        try (java.sql.Connection c = tripsDb("IDFM:stif:local-1-C2-1|IDFM:C2|55", "IDFM:stif:local-1-C2-2|IDFM:C2|")) {
+            assertNull(TripFinder.findTripIdByVehicleRef(c, "X:VehicleJourney::999:LOC", "IDFM:C2"));
+        }
+    }
 }
