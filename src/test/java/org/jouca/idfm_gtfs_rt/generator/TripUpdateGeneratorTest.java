@@ -2945,4 +2945,28 @@ class TripUpdateGeneratorTest {
             "{\"ExpectedQuayRef\":{\"value\":\"STIF:StopPoint:Q:472594:\"}}")),
             "the location of the PRIM dictionary");
     }
+
+    @Test
+    void theCycleSummaryCountsWhatWasPublishedOnOneLine() {
+        var G = com.google.transit.realtime.GtfsRealtime.class;
+        var feed = com.google.transit.realtime.GtfsRealtime.FeedMessage.newBuilder()
+            .setHeader(com.google.transit.realtime.GtfsRealtime.FeedHeader.newBuilder().setGtfsRealtimeVersion("2.0"));
+        // a trip with a prediction
+        var live = feed.addEntityBuilder().setId("live").getTripUpdateBuilder();
+        live.getTripBuilder().setTripId("live");
+        live.addStopTimeUpdateBuilder().setStopSequence(1).getArrivalBuilder().setTime(1000);
+        // a trip that only carries a closure (SKIPPED stop): no real-time
+        var closed = feed.addEntityBuilder().setId("closed").getTripUpdateBuilder();
+        closed.getTripBuilder().setTripId("closed");
+        closed.addStopTimeUpdateBuilder().setStopSequence(2).setScheduleRelationship(
+            com.google.transit.realtime.GtfsRealtime.TripUpdate.StopTimeUpdate.ScheduleRelationship.SKIPPED);
+        feed.addEntityBuilder().setId("added").getTripUpdateBuilder().getTripBuilder().setTripId("added")
+            .setScheduleRelationship(com.google.transit.realtime.GtfsRealtime.TripDescriptor.ScheduleRelationship.ADDED);
+        feed.addEntityBuilder().setId("canceled").getTripUpdateBuilder().getTripBuilder().setTripId("canceled")
+            .setScheduleRelationship(com.google.transit.realtime.GtfsRealtime.TripDescriptor.ScheduleRelationship.CANCELED);
+
+        assertEquals("[Trips] cycle: 14685 SIRI journeys | feed 4 entities (1 with real-time, 1 ADDED, 1 CANCELED) | 4.2 s",
+            TripUpdateGenerator.cycleSummary(14685, feed.build(), false, 4200));
+        assertTrue(TripUpdateGenerator.cycleSummary(0, feed.build(), true, 100).contains("DEGRADED (no real-time)"));
+    }
 }

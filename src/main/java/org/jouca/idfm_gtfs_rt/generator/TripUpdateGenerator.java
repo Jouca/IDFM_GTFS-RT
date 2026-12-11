@@ -352,6 +352,7 @@ public class TripUpdateGenerator {
      * @throws Exception if data fetching, processing, or file I/O fails
      */
     public void generateGTFSRT() throws Exception {
+        long cycleStart = System.nanoTime();
         // Initialize the time cache at the start of each generation
         parsedTimeCache.clear();
         currentEpochSecond = Instant.now().atZone(ZONE_ID).toEpochSecond();
@@ -415,6 +416,35 @@ public class TripUpdateGenerator {
         // Main feed: all REPLACEMENT converted to ADDED, then enriched with platform assignments
         GtfsRealtime.FeedMessage mainFeed = convertReplacementToAdded(builtFeed);
         generatePlatformFeed(mainFeed, siriLiteData);
+
+        System.out.println(cycleSummary(SiriHealth.journeyCount(siriLiteData), mainFeed, degraded,
+                (System.nanoTime() - cycleStart) / 1_000_000L));
+    }
+
+    /**
+     * One line per cycle with what matters to follow the service over days (the container keeps 150 MB of logs):
+     * how much SIRI said, what was published, and whether the degraded mode was on.
+     */
+    static String cycleSummary(int siriJourneys, GtfsRealtime.FeedMessage feed, boolean degraded, long millis) {
+        int realtime = 0, added = 0, canceled = 0;
+        for (GtfsRealtime.FeedEntity entity : feed.getEntityList()) {
+            GtfsRealtime.TripUpdate tu = entity.getTripUpdate();
+            switch (tu.getTrip().getScheduleRelationship()) {
+                case ADDED -> added++;
+                case CANCELED -> canceled++;
+                default -> {
+                    boolean hasTime = tu.getStopTimeUpdateList().stream().anyMatch(s ->
+                            s.getScheduleRelationship() != GtfsRealtime.TripUpdate.StopTimeUpdate.ScheduleRelationship.SKIPPED
+                                    && (s.getArrival().getTime() != 0 || s.getDeparture().getTime() != 0));
+                    if (hasTime) {
+                        realtime++;
+                    }
+                }
+            }
+        }
+        return String.format(java.util.Locale.ROOT, "[Trips] cycle: %d SIRI journeys | feed %d entities (%d with real-time, %d ADDED, %d CANCELED)%s | %.1f s",
+                siriJourneys, feed.getEntityCount(), realtime, added, canceled,
+                degraded ? " | DEGRADED (no real-time)" : "", millis / 1000.0);
     }
 
     /**
@@ -2915,7 +2945,9 @@ public class TripUpdateGenerator {
      * @param total   the total number of entities to process
      */
     private void renderProgressBar(int current, int total) {
-        if (total <= 0) {
+        // Without a terminal (in Docker) a progress bar is just thousands of characters per cycle in the logs,
+        // which rotated them out after about two hours.
+        if (total <= 0 || System.console() == null) {
             return;
         }
 
@@ -3662,9 +3694,9 @@ public class TripUpdateGenerator {
                     }
                 }
 
-                System.out.println("Blacklisted line " + lineId + ", dir " + directionId
-                        + ": " + groupEntities.size() + " entities → "
-                        + trajectories.size() + " trajectories → " + localCount + " trips matched");
+                // ~550 lines a cycle: debug only, the cycle summary carries what matters
+                logger.debug("Blacklisted line {}, dir {}: {} entities -> {} trajectories -> {} trips matched",
+                        lineId, directionId, groupEntities.size(), trajectories.size(), localCount);
             }));
         }
 
