@@ -19,11 +19,17 @@ class GTFSEnricherTest {
 
     private String invokeEnrichStopsTxt(String stopsTxt, Map<String, GTFSEnricher.QuayData> quayData,
             Map<String, String> arridToZdcid) throws Exception {
+        return invokeEnrichStopsTxt(stopsTxt, quayData, arridToZdcid, new HashMap<>());
+    }
+
+    private String invokeEnrichStopsTxt(String stopsTxt, Map<String, GTFSEnricher.QuayData> quayData,
+            Map<String, String> arridToZdcid,
+            Map<String, GTFSEnricher.StopPlaceData> stopPlaces) throws Exception {
         Method method = GTFSEnricher.class.getDeclaredMethod(
-            "enrichStopsTxt", InputStream.class, Map.class, Map.class);
+            "enrichStopsTxt", InputStream.class, Map.class, Map.class, Map.class);
         method.setAccessible(true);
         InputStream is = new ByteArrayInputStream(stopsTxt.getBytes(StandardCharsets.UTF_8));
-        byte[] result = (byte[]) method.invoke(null, is, quayData, arridToZdcid);
+        byte[] result = (byte[]) method.invoke(null, is, quayData, arridToZdcid, stopPlaces);
         return new String(result, StandardCharsets.UTF_8);
     }
 
@@ -45,7 +51,7 @@ class GTFSEnricherTest {
         }
         assertNotNull(createdRow, "the missing quay must be created");
 
-        String[] fields = createdRow.split(",");
+        String[] fields = createdRow.split(",", -1);
         assertEquals(createdStopId, fields[stopIdIdx]);
         return fields[parentIdx];
     }
@@ -78,24 +84,46 @@ class GTFSEnricherTest {
                 + "as a sibling of the monomodalStopPlace stop, not a child of it");
     }
 
-    @Test
-    void testCreatedStopFallsBackToMonomodalStopPlaceWhenItsOwnParentIsUnknown() throws Exception {
-        // If the monomodalStopPlace stop for this zdcid isn't present in this stops.txt at all
-        // (so its true station-level parent can't be looked up), fall back to parenting the new
-        // quay directly under "IDFM:monomodalStopPlace:{zdcid}" rather than a bare numeric id
-        // that matches no stop -- still broken relative to the ideal hierarchy, but never a
-        // dangling reference.
-        String stopsTxt = "stop_id,stop_name,stop_lat,stop_lon,zone_id,location_type,parent_station\n"
-            + "IDFM:99999,Some Other Stop,48.0,2.0,,0,\n";
+    private String enrichWithStopPlaces(String stopsTxt) throws Exception {
+        Map<String, GTFSEnricher.QuayData> quayData = new LinkedHashMap<>();
+        quayData.put("498025", new GTFSEnricher.QuayData(
+            "Mairie Annexe", "48.9522", "2.0642", "5", "54519", ""));
+        Map<String, String> arridToZdcid = Map.of("498025", "54519");
+        Map<String, GTFSEnricher.StopPlaceData> stopPlaces = Map.of(
+            "54519", new GTFSEnricher.StopPlaceData("Mairie Annexe", "48.9522", "2.0642", "65126"),
+            "65126", new GTFSEnricher.StopPlaceData("Mairie Annexe", "48.9523", "2.0643", ""));
+        return invokeEnrichStopsTxt(stopsTxt, quayData, arridToZdcid, stopPlaces);
+    }
 
+    @Test
+    void testCreatedStopUsesParentSiteWhenMonomodalStopPlaceIsAbsent() throws Exception {
+        String result = enrichWithStopPlaces(
+            "stop_id,stop_name,stop_lat,stop_lon,zone_id,location_type,parent_station\n"
+                + "IDFM:65126,Mairie Annexe,48.9523,2.0643,,1,\n");
+
+        assertEquals("IDFM:65126", createdParentStation(result, "IDFM:498025"));
+        assertEquals(3, result.split("\n").length, "the existing station must not be duplicated");
+    }
+
+    @Test
+    void testMissingStationIsCreatedFromParentSite() throws Exception {
+        String result = enrichWithStopPlaces(
+            "stop_id,stop_name,stop_lat,stop_lon,zone_id,location_type,parent_station\n");
+
+        assertEquals("IDFM:65126", createdParentStation(result, "IDFM:498025"));
+        assertTrue(result.contains("IDFM:65126,Mairie Annexe,48.9523,2.0643,,1,,\n"), result);
+    }
+
+    @Test
+    void testParentStationIsLeftEmptyRatherThanDangling() throws Exception {
         Map<String, GTFSEnricher.QuayData> quayData = new LinkedHashMap<>();
         quayData.put("471498", new GTFSEnricher.QuayData(
             "Haussmann Saint-Lazare", "48.8757", "2.3244", "1", "58718", "-"));
-        Map<String, String> arridToZdcid = new HashMap<>();
-        arridToZdcid.put("471498", "58718");
 
-        String result = invokeEnrichStopsTxt(stopsTxt, quayData, arridToZdcid);
+        String result = invokeEnrichStopsTxt(
+            "stop_id,stop_name,stop_lat,stop_lon,zone_id,location_type,parent_station\n",
+            quayData, Map.of("471498", "58718"));
 
-        assertEquals("IDFM:monomodalStopPlace:58718", createdParentStation(result, "IDFM:471498"));
+        assertEquals("", createdParentStation(result, "IDFM:471498"));
     }
 }

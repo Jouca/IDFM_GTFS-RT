@@ -26,8 +26,10 @@ import javax.xml.parsers.*;
  *       {@code PublicCode} field from the NeTEx Quay element.</li>
  *   <li><b>Create missing stops</b>: for each NeTEx Quay whose arrid has no
  *       corresponding GTFS stop, a new row is appended using coordinates and
- *       name from the NeTEx data and the {@code parent_station} from the
- *       Quay's {@code ParentZoneRef} (monomodalStopPlace).</li>
+ *       name from the NeTEx data. Its {@code parent_station} is the station of the
+ *       Quay's {@code ParentZoneRef} (monomodalStopPlace), found through that stop
+ *       place's {@code ParentSiteRef} (multimodalStopPlace); the station row is
+ *       created too when the GTFS does not have it.</li>
  * </ol>
  *
  * <p>Coordinates in the NeTEx file are in Lambert 93 (EPSG:2154) and are
@@ -65,6 +67,9 @@ public class GTFSEnricher {
     record QuayData(String name, String lat, String lon,
                     String tariffZone, String zdcid, String publicCode) {}
 
+    /** A NeTEx StopPlace; {@code parentSiteId} is empty for a top-level (multimodal) one. */
+    record StopPlaceData(String name, String lat, String lon, String parentSiteId) {}
+
     // -------------------------------------------------------------------------
     // Public API
     // -------------------------------------------------------------------------
@@ -82,10 +87,11 @@ public class GTFSEnricher {
 
         Map<String, QuayData> quayData = new LinkedHashMap<>();
         Map<String, String> arridToZdcid = new HashMap<>();
-        fetchNeTExData(quayData, arridToZdcid);
+        Map<String, StopPlaceData> stopPlaces = new HashMap<>();
+        fetchNeTExData(quayData, arridToZdcid, stopPlaces);
         logger.info("Fetched {} quay entries from NeTEx", quayData.size());
 
-        rewriteZip(inputZipPath, outputZipPath, quayData, arridToZdcid);
+        rewriteZip(inputZipPath, outputZipPath, quayData, arridToZdcid, stopPlaces);
         logger.info("Enriched GTFS written to {}", outputZipPath);
 
         logger.info("Adding elevator pathways to enriched GTFS…");
@@ -119,8 +125,8 @@ public class GTFSEnricher {
     // NeTEx data fetching
     // -------------------------------------------------------------------------
 
-    static void fetchNeTExData(Map<String, QuayData> quayMap, Map<String, String> arridToZdcid)
-            throws IOException {
+    static void fetchNeTExData(Map<String, QuayData> quayMap, Map<String, String> arridToZdcid,
+            Map<String, StopPlaceData> stopPlaces) throws IOException {
         String apiKey = dotenv.get("API_KEY", null);
         URL url = URI.create(NETEX_URL).toURL();
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
@@ -142,6 +148,7 @@ public class GTFSEnricher {
                 saxParser.parse(is, handler);
                 quayMap.putAll(handler.quayMap);
                 arridToZdcid.putAll(handler.arridToZdcid);
+                stopPlaces.putAll(handler.stopPlaces);
             } catch (SAXException | ParserConfigurationException e) {
                 throw new IOException("Failed to parse NeTEx XML", e);
             }
@@ -151,13 +158,22 @@ public class GTFSEnricher {
     }
 
     // -------------------------------------------------------------------------
-    // SAX handler for NeTEx Quay elements
+    // SAX handler for NeTEx Quay and StopPlace elements
     // -------------------------------------------------------------------------
 
     static class NeTExSaxHandler extends DefaultHandler {
 
         final Map<String, QuayData> quayMap = new LinkedHashMap<>();
         final Map<String, String> arridToZdcid = new HashMap<>();
+
+        final Map<String, StopPlaceData> stopPlaces = new HashMap<>();
+
+        private boolean inStopPlace = false;
+        private int stopPlaceDepth = 0;
+        private String currentStopPlaceId;
+        private String currentStopPlaceName;
+        private String currentStopPlacePos;
+        private String currentParentSiteRef;
 
         private boolean inQuay = false;
         private int quayDepth = 0;
@@ -185,6 +201,19 @@ public class GTFSEnricher {
                 currentGmlPos = null;
                 currentTariffZone = null;
                 currentParentZoneRef = null;
+            }
+
+            if (NS.equals(uri) && "StopPlace".equals(localName)) {
+                inStopPlace = true;
+                stopPlaceDepth = depth;
+                currentStopPlaceId = extractNumericId(attrs.getValue("id"));
+                currentStopPlaceName = null;
+                currentStopPlacePos = null;
+                currentParentSiteRef = null;
+            }
+
+            if (inStopPlace && NS.equals(uri) && "ParentSiteRef".equals(localName)) {
+                currentParentSiteRef = extractNumericId(attrs.getValue("ref"));
             }
 
             if (inQuay) {
@@ -228,6 +257,22 @@ public class GTFSEnricher {
                 }
             }
 
+            if (inStopPlace) {
+                String text = charBuffer.toString().trim();
+
+                if (NS.equals(uri) && "Name".equals(localName) && depth == stopPlaceDepth + 1) {
+                    currentStopPlaceName = text;
+                }
+                if (GML_NS.equals(uri) && "pos".equals(localName) && currentStopPlacePos == null) {
+                    currentStopPlacePos = text;
+                }
+
+                if (NS.equals(uri) && "StopPlace".equals(localName) && depth == stopPlaceDepth) {
+                    storeCurrentStopPlace();
+                    inStopPlace = false;
+                }
+            }
+
             depth--;
             charBuffer = new StringBuilder();
         }
@@ -235,30 +280,43 @@ public class GTFSEnricher {
         private void storeCurrentQuay() {
             if (currentQuayId == null || currentQuayId.isEmpty()) return;
 
-            String lat = "", lon = "";
-            if (currentGmlPos != null) {
-                String[] parts = currentGmlPos.trim().split("\\s+");
-                if (parts.length >= 2) {
-                    try {
-                        double x = Double.parseDouble(parts[0]);
-                        double y = Double.parseDouble(parts[1]);
-                        double[] wgs84 = lambert93ToWGS84(x, y);
-                        lat = String.format(java.util.Locale.US, "%.7f", wgs84[0]);
-                        lon = String.format(java.util.Locale.US, "%.7f", wgs84[1]);
-                    } catch (NumberFormatException ignored) {}
-                }
-            }
+            String[] latLon = toLatLon(currentGmlPos);
 
             String zdcid = currentParentZoneRef != null ? currentParentZoneRef : "";
             QuayData qd = new QuayData(
                 currentName != null ? currentName : "",
-                lat, lon,
+                latLon[0], latLon[1],
                 currentTariffZone != null ? currentTariffZone : "",
                 zdcid,
                 currentPublicCode != null ? currentPublicCode : ""
             );
             quayMap.put(currentQuayId, qd);
             if (!zdcid.isEmpty()) arridToZdcid.put(currentQuayId, zdcid);
+        }
+
+        private void storeCurrentStopPlace() {
+            if (currentStopPlaceId == null || currentStopPlaceId.isEmpty()) return;
+
+            String[] latLon = toLatLon(currentStopPlacePos);
+            stopPlaces.put(currentStopPlaceId, new StopPlaceData(
+                currentStopPlaceName != null ? currentStopPlaceName : "",
+                latLon[0], latLon[1],
+                currentParentSiteRef != null ? currentParentSiteRef : ""));
+        }
+
+        /** Converts a Lambert 93 "x y" position to {lat, lon}; empty strings if unusable. */
+        private static String[] toLatLon(String gmlPos) {
+            String[] result = {"", ""};
+            if (gmlPos == null) return result;
+            String[] parts = gmlPos.trim().split("\\s+");
+            if (parts.length < 2) return result;
+            try {
+                double[] wgs84 = lambert93ToWGS84(
+                    Double.parseDouble(parts[0]), Double.parseDouble(parts[1]));
+                result[0] = String.format(java.util.Locale.US, "%.7f", wgs84[0]);
+                result[1] = String.format(java.util.Locale.US, "%.7f", wgs84[1]);
+            } catch (NumberFormatException ignored) {}
+            return result;
         }
     }
 
@@ -374,7 +432,8 @@ public class GTFSEnricher {
     private static void rewriteZip(
             String inputZipPath, String outputZipPath,
             Map<String, QuayData> quayData,
-            Map<String, String> arridToZdcid) throws IOException {
+            Map<String, String> arridToZdcid,
+            Map<String, StopPlaceData> stopPlaces) throws IOException {
 
         Path inputPath = Paths.get(inputZipPath);
         Path outputPath = Paths.get(outputZipPath);
@@ -387,7 +446,7 @@ public class GTFSEnricher {
                 zout.putNextEntry(new ZipEntry(entry.getName()));
 
                 if ("stops.txt".equals(entry.getName())) {
-                    byte[] enriched = enrichStopsTxt(zin, quayData, arridToZdcid);
+                    byte[] enriched = enrichStopsTxt(zin, quayData, arridToZdcid, stopPlaces);
                     zout.write(enriched);
                 } else {
                     zin.transferTo(zout);
@@ -402,7 +461,8 @@ public class GTFSEnricher {
     private static byte[] enrichStopsTxt(
             InputStream inputStream,
             Map<String, QuayData> quayData,
-            Map<String, String> arridToZdcid) throws IOException {
+            Map<String, String> arridToZdcid,
+            Map<String, StopPlaceData> stopPlaces) throws IOException {
 
         BufferedReader reader = new BufferedReader(
                 new InputStreamReader(inputStream, StandardCharsets.UTF_8));
@@ -412,12 +472,13 @@ public class GTFSEnricher {
         if (headerLine == null) return new byte[0];
 
         String[] headers = parseCsvLine(headerLine);
-        int stopIdIdx = -1, platformCodeIdx = -1, parentStationIdx = -1;
+        int stopIdIdx = -1, platformCodeIdx = -1, parentStationIdx = -1, locationTypeIdx = -1;
         for (int i = 0; i < headers.length; i++) {
             String h = headers[i].trim();
             if ("stop_id".equals(h)) stopIdIdx = i;
             if ("platform_code".equals(h)) platformCodeIdx = i;
             if ("parent_station".equals(h)) parentStationIdx = i;
+            if ("location_type".equals(h)) locationTypeIdx = i;
         }
 
         boolean columnExists = platformCodeIdx >= 0;
@@ -442,6 +503,8 @@ public class GTFSEnricher {
         }
 
         Set<String> existingArrids = new HashSet<>();
+        Set<String> existingStopIds = new HashSet<>();
+        Set<String> stationIds = new HashSet<>();
         // "IDFM:monomodalStopPlace:{zdcid}" zdcid -> that stop's own parent_station. Every such
         // stop is itself only location_type=0 (a "logical"/representative point for the physical
         // complex) sitting one level below the true location_type=1 GTFS Station -- so a newly
@@ -456,6 +519,11 @@ public class GTFSEnricher {
 
             String[] fields = parseCsvLine(line);
             String stopId = stopIdIdx < fields.length ? fields[stopIdIdx].trim() : "";
+            existingStopIds.add(stopId);
+            if (locationTypeIdx >= 0 && locationTypeIdx < fields.length
+                    && "1".equals(fields[locationTypeIdx].trim())) {
+                stationIds.add(stopId);
+            }
 
             if (parentStationIdx >= 0 && parentStationIdx < fields.length
                     && stopId.startsWith("IDFM:monomodalStopPlace:")) {
@@ -485,6 +553,7 @@ public class GTFSEnricher {
         }
 
         int createdCount = 0;
+        int createdStationCount = 0;
         for (Map.Entry<String, QuayData> e : quayData.entrySet()) {
             String arrid = e.getKey();
             if (existingArrids.contains(arrid)) continue;
@@ -495,34 +564,43 @@ public class GTFSEnricher {
             QuayData qd = e.getValue();
             if (qd.lat().isEmpty() || qd.lon().isEmpty()) continue;
 
-            // zdcid is the Quay's ParentZoneRef (a monomodalStopPlace id) with just the numeric
-            // suffix extracted. Prefer that monomodalStopPlace stop's own parent_station (the
-            // true location_type=1 Station) so the new quay lands as its sibling; fall back to
-            // the monomodalStopPlace id itself only if that lookup is unavailable (e.g. it wasn't
-            // present in this particular stops.txt) rather than a bare "IDFM:{zdcid}", which
-            // matches no real stop at all and breaks the station→platform hierarchy for any
-            // consumer that relies on it (GTFS-RT still worked either way because trip matching
-            // resolves parent stations by their child quays directly, bypassing this field).
-            String parentStation = monomodalStopPlaceParent.getOrDefault(
-                    zdcid, "IDFM:monomodalStopPlace:" + zdcid);
+            // zdcid is the Quay's ParentZoneRef (a monomodalStopPlace id). Prefer that stop's own
+            // parent_station; most monomodalStopPlaces are absent from stops.txt, in which case
+            // their ParentSiteRef names the station. Never write an id with no row behind it.
+            String parentStation = monomodalStopPlaceParent.get(zdcid);
+            if (parentStation == null) {
+                StopPlaceData monomodal = stopPlaces.get(zdcid);
+                String siteId = monomodal != null ? monomodal.parentSiteId() : "";
+                String stationId = "IDFM:" + siteId;
+                StopPlaceData site = stopPlaces.get(siteId);
+                if (!existingStopIds.contains(stationId)
+                        && site != null && !site.lat().isEmpty()) {
+                    sb.append(buildNewStopRow(
+                            normalizedHeaders, stationId, site.name(), site.lat(), site.lon(),
+                            "", "1", "", "")).append("\n");
+                    existingStopIds.add(stationId);
+                    stationIds.add(stationId);
+                    createdStationCount++;
+                }
+                parentStation = stationIds.contains(stationId) ? stationId : "";
+            }
             String newRow = buildNewStopRow(
-                    normalizedHeaders, platformCodeIdx,
-                    "IDFM:" + arrid, qd.name(), qd.lat(), qd.lon(),
-                    qd.tariffZone(), parentStation, resolvePlatformCode(qd));
+                    normalizedHeaders, "IDFM:" + arrid, qd.name(), qd.lat(), qd.lon(),
+                    qd.tariffZone(), "0", parentStation, resolvePlatformCode(qd));
             sb.append(newRow).append("\n");
             createdCount++;
         }
 
-        logger.info("stops.txt: enriched {} stop(s), created {} missing stop(s)",
-                enrichedCount, createdCount);
+        logger.info("stops.txt: enriched {} stop(s), created {} missing stop(s) and {} station(s)",
+                enrichedCount, createdCount, createdStationCount);
         return sb.toString().getBytes(StandardCharsets.UTF_8);
     }
 
     private static String buildNewStopRow(
-            String[] headers, int platformCodeIdx,
+            String[] headers,
             String stopId, String stopName,
             String stopLat, String stopLon,
-            String zoneId, String parentStation,
+            String zoneId, String locationType, String parentStation,
             String platformCode) {
 
         String[] fields = new String[headers.length];
@@ -535,7 +613,7 @@ public class GTFSEnricher {
                 case "stop_lat"           -> fields[i] = stopLat;
                 case "stop_lon"           -> fields[i] = stopLon;
                 case "zone_id"            -> fields[i] = zoneId;
-                case "location_type"      -> fields[i] = "0";
+                case "location_type"      -> fields[i] = locationType;
                 case "parent_station"     -> fields[i] = parentStation;
                 case "stop_timezone"      -> fields[i] = "Europe/Paris";
                 case "wheelchair_boarding"-> fields[i] = "0";

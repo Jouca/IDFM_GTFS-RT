@@ -28,7 +28,7 @@ import java.util.HexFormat;
 public final class SourceFingerprint {
 
     /** Bump when the database build logic changes. Part of the fingerprint. */
-    static final int IMPORT_LOGIC_VERSION = 2;
+    static final int IMPORT_LOGIC_VERSION = 3;
 
     private SourceFingerprint() {
     }
