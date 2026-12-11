@@ -10,11 +10,13 @@ use axum::http::{header, Extensions, HeaderMap, HeaderValue, StatusCode, Version
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
-use serde_json::Value;
+use serde::Serializer as _;
 use tower::ServiceExt;
 use tower_http::compression::predicate::{Predicate, SizeAbove};
 use tower_http::compression::CompressionLayer;
 use tower_http::services::ServeFile;
+
+use crate::json::Node;
 
 pub const ALERTS_FEED: &str = "gtfs-rt-alerts-idfm.pb";
 pub const TRIPS_FEED: &str = "gtfs-rt-trips-idfm.pb";
@@ -160,16 +162,22 @@ async fn entities(State(files): State<Arc<Files>>, Query(query): Query<Vec<(Stri
     let Some(dump) = read_json(&files.work.join("entities_trips.json")).await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let selected: serde_json::Map<String, Value> = query
-        .iter()
-        .filter(|(name, _)| name == "tripIds")
-        .flat_map(|(_, ids)| ids.split(','))
-        .filter_map(|id| Some((id.trim().to_owned(), dump.get(id.trim())?.clone())))
-        .collect();
-    ([(header::CONTENT_TYPE, "application/json")], Value::Object(selected).to_string()).into_response()
+    let mut selected: Vec<(&str, &Node)> = Vec::new();
+    let ids = query.iter().filter(|(name, _)| name == "tripIds").flat_map(|(_, ids)| ids.split(','));
+    for id in ids.map(str::trim) {
+        if let Some(journey) = dump.get(id).filter(|_| selected.iter().all(|(known, _)| *known != id)) {
+            selected.push((id, journey));
+        }
+    }
+    let mut body = Vec::new();
+    if serde_json::Serializer::new(&mut body).collect_map(selected).is_err() {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    ([(header::CONTENT_TYPE, "application/json")], body).into_response()
 }
 
-async fn read_json(path: &Path) -> Option<Value> {
+/// Read as a compact tree: these files reach hundreds of megabytes.
+async fn read_json(path: &Path) -> Option<Node> {
     serde_json::from_slice(&tokio::fs::read(path).await.ok()?).ok()
 }
 

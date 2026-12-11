@@ -8,7 +8,7 @@ services:
     build: .
     container_name: gtfs_app
     restart: unless-stopped
-    mem_limit: 4g
+    mem_limit: 6g
     cpus: 8
     env_file:
       - .env

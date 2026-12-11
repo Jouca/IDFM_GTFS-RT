@@ -15,7 +15,7 @@ use std::sync::Mutex;
 
 use chrono::{Duration, NaiveDate, Timelike};
 use rayon::prelude::*;
-use serde_json::Value;
+use crate::json::Node;
 
 use crate::alerts::StopClosure;
 use crate::gtfs::finder::{EstimatedCall, Query, TripFit, TripMeta};
@@ -67,7 +67,7 @@ pub struct Feeds {
     /// Same trips, keeping REPLACEMENT relationships.
     pub beta: FeedMessage,
     /// SIRI journey behind each trip, for debugging.
-    pub debug: serde_json::Map<String, Value>,
+    pub debug: BTreeMap<String, Node>,
 }
 
 /// Long-lived state of the TripUpdate producer.
@@ -76,6 +76,8 @@ pub struct Generator {
     passed: Mutex<PassedStopHistory>,
     health: SiriHealth,
     max_delay_seconds: i64,
+    /// Fill [`Feeds::debug`], which copies every matched journey.
+    pub keep_debug: bool,
 }
 
 struct DirectionInfo<'a> {
@@ -88,13 +90,13 @@ struct DirectionInfo<'a> {
 /// Everything derived from one SIRI journey that matching and building both need.
 struct Prepared<'a> {
     index: usize,
-    journey: &'a Value,
+    journey: &'a Node,
     line_id: String,
     vehicle_id: &'a str,
     direction: DirectionInfo<'a>,
     destination: Option<String>,
     /// Calls in time order.
-    calls: Vec<&'a Value>,
+    calls: Vec<&'a Node>,
     expected: Vec<EstimatedCall>,
     /// Timetable times, when they bring something the predictions do not.
     aimed: Option<Vec<EstimatedCall>>,
@@ -159,7 +161,7 @@ fn shifted_updates(gtfs: &Gtfs, trip_id: &str, day_start: i64, delay: i64) -> Op
     (!updates.is_empty()).then_some(updates)
 }
 
-fn resolve_call_stop(gtfs: &Gtfs, call: &Value) -> Option<String> {
+fn resolve_call_stop(gtfs: &Gtfs, call: &Node) -> Option<String> {
     gtfs.resolve_stop_id(siri::field_code(call, "StopPointRef")?)
 }
 
@@ -174,7 +176,7 @@ fn stop_sequence(gtfs: &Gtfs, trip_id: &str, stop_id: &str, used: &HashSet<u32>)
 }
 
 /// Arrival and departure from the calls, expected first.
-fn estimated_list(gtfs: &Gtfs, calls: &[&Value]) -> Vec<EstimatedCall> {
+fn estimated_list(gtfs: &Gtfs, calls: &[&Node]) -> Vec<EstimatedCall> {
     calls
         .iter()
         .filter_map(|call| {
@@ -187,7 +189,7 @@ fn estimated_list(gtfs: &Gtfs, calls: &[&Value]) -> Vec<EstimatedCall> {
 }
 
 /// Timetable times, falling back on the prediction; `None` when that adds nothing.
-fn aimed_list(gtfs: &Gtfs, calls: &[&Value], expected: &[EstimatedCall]) -> Option<Vec<EstimatedCall>> {
+fn aimed_list(gtfs: &Gtfs, calls: &[&Node], expected: &[EstimatedCall]) -> Option<Vec<EstimatedCall>> {
     let mut any_aimed = false;
     let aimed: Vec<EstimatedCall> = calls
         .iter()
@@ -202,7 +204,7 @@ fn aimed_list(gtfs: &Gtfs, calls: &[&Value], expected: &[EstimatedCall]) -> Opti
     (any_aimed && aimed != expected).then_some(aimed)
 }
 
-fn prepare<'a>(gtfs: &Gtfs, journey: &'a Value, index: usize) -> Option<Prepared<'a>> {
+fn prepare<'a>(gtfs: &Gtfs, journey: &'a Node, index: usize) -> Option<Prepared<'a>> {
     let line_id = format!("IDFM:{}", siri::field_code(journey, "LineRef")?);
     let vehicle_id = siri::value(journey, "DatedVehicleJourneyRef")?;
     let fallback_direction_id = siri::direction(journey);
@@ -214,7 +216,7 @@ fn prepare<'a>(gtfs: &Gtfs, journey: &'a Value, index: usize) -> Option<Prepared
     };
     // A destination that is not a known stop only loosens the match
     let destination = siri::field_code(journey, "DestinationRef").and_then(|c| gtfs.resolve_stop_id(c));
-    let mut calls: Vec<&Value> = siri::estimated_calls(journey)?.iter().collect();
+    let mut calls: Vec<&Node> = siri::estimated_calls(journey)?.iter().collect();
     calls.sort_by_key(|c| siri::call_sort_key(c));
     let expected = estimated_list(gtfs, &calls);
     if expected.is_empty() {
@@ -281,7 +283,7 @@ fn cached_trip_is_valid(gtfs: &Gtfs, trip_id: &str, p: &Prepared, now: i64) -> b
 }
 
 /// Index of the last call at the destination: a circular line calls there first as well.
-fn last_call_at(gtfs: &Gtfs, calls: &[&Value], destination: Option<&str>) -> Option<usize> {
+fn last_call_at(gtfs: &Gtfs, calls: &[&Node], destination: Option<&str>) -> Option<usize> {
     let destination = destination?;
     calls
         .iter()
@@ -290,7 +292,7 @@ fn last_call_at(gtfs: &Gtfs, calls: &[&Value], destination: Option<&str>) -> Opt
 
 /// The expected time, or the aimed time shifted by the anchor delay, which keeps the delay from
 /// growing along SIRI's future-stop predictions.
-fn predicted(call: &Value, expected: &str, aimed: &str, anchor: Option<i64>) -> Option<i64> {
+fn predicted(call: &Node, expected: &str, aimed: &str, anchor: Option<i64>) -> Option<i64> {
     if let (Some(anchor), Some(time)) = (anchor, siri::time(call, aimed)) {
         return Some(time + anchor);
     }
@@ -300,7 +302,7 @@ fn predicted(call: &Value, expected: &str, aimed: &str, anchor: Option<i64>) -> 
 
 fn stop_time_update(
     gtfs: &Gtfs,
-    call: &Value,
+    call: &Node,
     trip_id: &str,
     used: &mut HashSet<u32>,
     anchor: Option<i64>,
@@ -401,12 +403,12 @@ fn vehicle(id: &str) -> VehicleDescriptor {
 }
 
 /// The stops SIRI reports as served (`RecordedCalls`, given by some producers only).
-fn recorded_updates(gtfs: &Gtfs, journey: &Value, trip_id: &str) -> Vec<StopTimeUpdate> {
-    let Some(calls) = journey.pointer("/RecordedCalls/RecordedCall").and_then(Value::as_array) else {
+fn recorded_updates(gtfs: &Gtfs, journey: &Node, trip_id: &str) -> Vec<StopTimeUpdate> {
+    let Some(calls) = journey.pointer("/RecordedCalls/RecordedCall").and_then(Node::as_array) else {
         return Vec::new();
     };
-    let mut calls: Vec<&Value> = calls.iter().collect();
-    calls.sort_by_key(|c| c.get("Order").and_then(Value::as_i64).unwrap_or(0));
+    let mut calls: Vec<&Node> = calls.iter().collect();
+    calls.sort_by_key(|c| c.get("Order").and_then(Node::as_i64).unwrap_or(0));
     let mut used = HashSet::new();
     let mut result = Vec::new();
     for call in calls {
@@ -498,7 +500,7 @@ pub fn cycle_summary(journeys: usize, feed: &FeedMessage, degraded: bool, millis
 }
 
 /// The quay of a call: explicit assignment, quay-level stop reference, or platform name.
-fn quay_stop_id(gtfs: &Gtfs, call: &Value) -> Option<String> {
+fn quay_stop_id(gtfs: &Gtfs, call: &Node) -> Option<String> {
     if let Some(quay) = siri::assigned_quay(call) {
         return Some(quay);
     }
@@ -514,11 +516,11 @@ fn quay_stop_id(gtfs: &Gtfs, call: &Value) -> Option<String> {
 }
 
 /// Adds `stop_time_properties.assigned_stop_id`; `stop_id` stays as in the static schedule.
-fn assign_platforms(gtfs: &Gtfs, entity: &mut FeedEntity, journey: &Value, trip_id: &str) {
+fn assign_platforms(gtfs: &Gtfs, entity: &mut FeedEntity, journey: &Node, trip_id: &str) {
     let Some(calls) = siri::estimated_calls(journey) else {
         return;
     };
-    let mut calls: Vec<&Value> = calls.iter().collect();
+    let mut calls: Vec<&Node> = calls.iter().collect();
     calls.sort_by_key(|c| siri::call_sort_key(c));
     let mut quays = HashMap::new();
     let mut used = HashSet::new();
@@ -549,6 +551,7 @@ impl Generator {
             passed: Mutex::default(),
             health: SiriHealth::default(),
             max_delay_seconds: max_delay_minutes * 60,
+            keep_debug: false,
         }
     }
 
@@ -559,10 +562,10 @@ impl Generator {
     pub fn cycle(
         &mut self,
         gtfs: &Gtfs,
-        fetched: crate::util::Result<Value>,
+        fetched: crate::util::Result<Node>,
         closures: &[StopClosure],
         now: i64,
-    ) -> crate::util::Result<Option<(Value, Feeds, bool)>> {
+    ) -> crate::util::Result<Option<(Node, Feeds, bool)>> {
         let (payload, degraded) = match fetched {
             Ok(payload) => {
                 let count = siri::journeys(&payload).len();
@@ -594,10 +597,10 @@ impl Generator {
     }
 
     /// Builds the feeds of one payload.
-    pub fn build(&mut self, gtfs: &Gtfs, payload: &Value, closures: &[StopClosure], now: i64) -> Feeds {
-        let mut debug = serde_json::Map::new();
+    pub fn build(&mut self, gtfs: &Gtfs, payload: &Node, closures: &[StopClosure], now: i64) -> Feeds {
+        let mut debug = BTreeMap::new();
         // A journey with only RecordedCalls has nothing to predict
-        let (blacklisted, normal): (Vec<&Value>, Vec<&Value>) = siri::journeys(payload)
+        let (blacklisted, normal): (Vec<&Node>, Vec<&Node>) = siri::journeys(payload)
             .iter()
             .filter(|j| siri::estimated_calls(j).is_some())
             .partition(|j| siri::is_blacklisted(j));
@@ -638,7 +641,7 @@ impl Generator {
         let mut built: Vec<(usize, FeedEntity)> = built
             .into_iter()
             .map(|(entity, m)| {
-                if let Some(trip_id) = &m.trip_id {
+                if let Some(trip_id) = m.trip_id.as_ref().filter(|_| self.keep_debug) {
                     debug.insert(trip_id.clone(), m.prepared.journey.clone());
                 }
                 (m.prepared.index, entity)
@@ -654,7 +657,9 @@ impl Generator {
             blacklist::process(gtfs, &blacklisted, &mut state.blacklisted, now);
         tracing::info!("Blacklisted entities: {} trips produced.", blacklisted_entities.len());
         entities.extend(blacklisted_entities);
-        debug.extend(blacklisted_debug.into_iter().map(|(id, j)| (id, j.clone())));
+        if self.keep_debug {
+            debug.extend(blacklisted_debug.into_iter().map(|(id, j)| (id, j.clone())));
+        }
 
         let passed = self.passed.get_mut().unwrap();
         let before = entities.len();
@@ -691,7 +696,7 @@ impl Generator {
     }
 
     /// Matches one journey. No trip state is written: the attribution can still change.
-    fn match_journey<'a>(&self, gtfs: &Gtfs, journey: &'a Value, index: usize, now: i64) -> Option<Matched<'a>> {
+    fn match_journey<'a>(&self, gtfs: &Gtfs, journey: &'a Node, index: usize, now: i64) -> Option<Matched<'a>> {
         let prepared = prepare(gtfs, journey, index)?;
         let mut trip_id = self.state.lock().unwrap().vehicle_to_trip.get(prepared.vehicle_id).cloned();
         let mut cached = false;
@@ -934,8 +939,8 @@ impl Generator {
         });
     }
 
-    fn add_platforms(&mut self, gtfs: &Gtfs, feed: &mut FeedMessage, payload: &Value) {
-        let journeys: HashMap<&str, &Value> = siri::journeys(payload)
+    fn add_platforms(&mut self, gtfs: &Gtfs, feed: &mut FeedMessage, payload: &Node) {
+        let journeys: HashMap<&str, &Node> = siri::journeys(payload)
             .iter()
             .filter_map(|j| Some((siri::value(j, "DatedVehicleJourneyRef")?, j)))
             .collect();

@@ -62,7 +62,7 @@ If you want to **directly get feeds messages online**, you can use my **own HTTP
 
 - Docker & Docker Compose, or a Rust toolchain to build from source
 - An IDFM PRIM API key (required for real-time data)
-- About 2.5 GB of free memory (peak while the static GTFS is being replaced)
+- About 4 GB of free memory: the SIRI payload and the static GTFS are held in memory (see [Memory](#memory))
 
 ## 🚀 Quick Start
 
@@ -236,7 +236,11 @@ If the enrichment fails, the source archive is served as is. If SIRI is unavaila
 
 ## 🐳 Docker Deployment
 
-`docker-compose.yml` sets a 4 GB memory limit and 8 CPUs, on port 8507.
+`docker-compose.yml` sets a 6 GB memory limit and 8 CPUs, on port 8507.
+
+### Memory
+
+Measured with the IDFM feed (14.5 million stop times) and a simulated SIRI-Lite payload of 30,000 journeys (270 MB of JSON): between 1.6 and 2.8 GB while running, with peaks up to 3.4 GB across runs when the static GTFS is replaced, the old and the new one being in memory together. The peak follows the size of the SIRI payload.
 
 ```bash
 make deploy              # build, restart and drop the dangling images
@@ -301,7 +305,7 @@ This project is licensed under the MIT License - see the LICENSE file for detail
 - Check that `GTFS_URL`, if set, points to a valid GTFS ZIP
 
 **The container is killed**
-- Check that `mem_limit` leaves room for the peak during a GTFS replacement (about 2.5 GB)
+- Check that `mem_limit` leaves room for the peak during a GTFS replacement (about 3.5 GB, see [Memory](#memory))
 
 **Debug logging**: set `RUST_LOG=debug`.
 

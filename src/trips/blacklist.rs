@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rayon::prelude::*;
-use serde_json::Value;
+use crate::json::Node;
 
 use super::entity::{event, stop_update, trip_entity, update_mut, TripRelationship};
 use super::siri;
@@ -76,7 +76,7 @@ fn reference(gtfs: &Gtfs, trips: &[TripMeta]) -> Option<Reference> {
 }
 
 /// Codes are resolved through the reference trip only, which avoids sibling quays.
-fn flatten(journeys: &[&Value], reference: &Reference) -> Vec<Call> {
+fn flatten(journeys: &[&Node], reference: &Reference) -> Vec<Call> {
     journeys
         .iter()
         .filter_map(|j| siri::estimated_calls(j))
@@ -255,13 +255,13 @@ fn cached_entity(gtfs: &Gtfs, meta: &TripMeta, delay: i64, now: i64) -> Option<F
 struct Group<'a> {
     line_id: String,
     direction_id: Option<u32>,
-    journeys: Vec<&'a Value>,
+    journeys: Vec<&'a Node>,
 }
 
 struct GroupResult<'a> {
     entities: Vec<FeedEntity>,
     matches: Vec<(String, CachedMatch)>,
-    debug: Vec<(String, &'a Value)>,
+    debug: Vec<(String, &'a Node)>,
 }
 
 fn process_group<'a>(gtfs: &Gtfs, group: &Group<'a>, cache: &HashMap<String, CachedMatch>, now: i64) -> GroupResult<'a> {
@@ -326,10 +326,10 @@ fn process_group<'a>(gtfs: &Gtfs, group: &Group<'a>, cache: &HashMap<String, Cac
 /// Builds the entities of all blacklisted journeys, updating the match cache.
 pub fn process<'a>(
     gtfs: &Gtfs,
-    journeys: &[&'a Value],
+    journeys: &[&'a Node],
     cache: &mut HashMap<String, CachedMatch>,
     now: i64,
-) -> (Vec<FeedEntity>, Vec<(String, &'a Value)>) {
+) -> (Vec<FeedEntity>, Vec<(String, &'a Node)>) {
     let mut groups: Vec<Group> = Vec::new();
     let mut index: HashMap<(String, Option<u32>), usize> = HashMap::new();
     for &journey in journeys {
@@ -374,10 +374,10 @@ mod tests {
         parse_instant(&format!("2026-07-13T{time}:00+02:00")).unwrap()
     }
 
-    fn journey(stop: u32, time: &str) -> Value {
-        json!({"LineRef": {"value": "STIF:Line::C01:"}, "DirectionRef": {"value": "Retour"},
+    fn journey(stop: u32, time: &str) -> Node {
+        Node::from(json!({"LineRef": {"value": "STIF:Line::C01:"}, "DirectionRef": {"value": "Retour"},
             "EstimatedCalls": {"EstimatedCall": [{"StopPointRef": {"value": format!("STIF:StopPoint:Q:{stop}:")},
-                "ExpectedDepartureTime": format!("2026-07-13T{time}:00+02:00")}]}})
+                "ExpectedDepartureTime": format!("2026-07-13T{time}:00+02:00")}]}}))
     }
 
     #[test]
@@ -390,7 +390,7 @@ mod tests {
     fn a_trajectory_is_matched_published_and_then_re_emitted_from_the_cache() {
         let gtfs = fixture::line();
         let journeys = [journey(102, "10:08")];
-        let refs: Vec<&Value> = journeys.iter().collect();
+        let refs: Vec<&Node> = journeys.iter().collect();
         let mut cache = HashMap::new();
         let (entities, _) = process(&gtfs, &refs, &mut cache, at("10:00"));
         assert_eq!(entities.len(), 1);
@@ -402,7 +402,7 @@ mod tests {
 
         // A call too far from any trip matches nothing, and the cached match is re-emitted.
         let far = [journey(102, "23:00")];
-        let refs: Vec<&Value> = far.iter().collect();
+        let refs: Vec<&Node> = far.iter().collect();
         let (again, _) = process(&gtfs, &refs, &mut cache, at("10:01"));
         assert_eq!(again.len(), 1);
         assert_eq!(arrival_time(&again[0].trip_update.as_ref().unwrap().stop_time_update[0]), Some(at("10:00") + 150));

@@ -18,6 +18,7 @@ use crate::config::Config;
 use crate::gtfs::fetch::{self, DataDir};
 use crate::gtfs::{enrich, Gtfs};
 use crate::http::{self, Files, ALERTS_FEED, TRIPS_FEED};
+use crate::json::Node;
 use crate::trips::{self, siri, Generator};
 use crate::util::{http_get, now_epoch, write_atomically, Result};
 
@@ -80,13 +81,18 @@ fn active_closures(work: &Path) -> Vec<StopClosure> {
         .map_or_else(Vec::new, |data| alerts::stop_closures(&data))
 }
 
-fn fetch_siri(config: &Config) -> Result<Value> {
+/// The SIRI payload, and the bytes it was read from.
+fn fetch_siri(config: &Config) -> Result<(Node, Vec<u8>)> {
     let mut headers = vec![("Accept", "application/json")];
     if let Some(key) = &config.api_key {
         headers.push(("apiKey", key));
     }
-    let body = http_get(&config.siri_url, &headers, Duration::from_secs(5), Duration::from_secs(20))?;
-    Ok(serde_json::from_reader(std::io::BufReader::new(body))?)
+    let mut body = Vec::new();
+    std::io::copy(
+        &mut http_get(&config.siri_url, &headers, Duration::from_secs(5), Duration::from_secs(20))?,
+        &mut body,
+    )?;
+    Ok((serde_json::from_slice(&body)?, body))
 }
 
 /// The trip updates job.
@@ -98,7 +104,8 @@ pub struct TripsJob {
 
 impl TripsJob {
     pub fn new(config: Config, work: PathBuf) -> Self {
-        let generator = Generator::new(config.max_delay_minutes);
+        let mut generator = Generator::new(config.max_delay_minutes);
+        generator.keep_debug = config.debug_dump;
         TripsJob { config, work, generator }
     }
 
@@ -108,7 +115,11 @@ impl TripsJob {
             return Ok(());
         }
         let started = Instant::now();
-        let fetched = fetch_siri(&self.config);
+        let mut raw = Vec::new();
+        let fetched = fetch_siri(&self.config).map(|(payload, body)| {
+            raw = body;
+            payload
+        });
         if let Err(error) = &fetched {
             tracing::error!("[Trips] SIRI fetch failed: {error}");
         }
@@ -117,7 +128,7 @@ impl TripsJob {
             return Ok(());
         };
         if !degraded {
-            write_atomically(&self.work.join("sirilite_data.json"), &serde_json::to_vec(&payload)?)?;
+            write_atomically(&self.work.join("sirilite_data.json"), &raw)?;
         }
         write_atomically(&self.work.join(BETA_FEED), &feeds.beta.encode_to_vec())?;
         write_atomically(&self.work.join(TRIPS_FEED), &feeds.main.encode_to_vec())?;

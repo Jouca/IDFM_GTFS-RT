@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 use chrono::DateTime;
 use regex::Regex;
-use serde_json::Value;
+use crate::json::Node;
 
 use super::siri;
 use crate::util::{parse_instant, split_colon};
@@ -26,16 +26,16 @@ struct Journey<'a> {
     aimed_by_stop: HashMap<&'a str, Vec<i64>>,
 }
 
-fn reference<'a>(journey: &'a Value, field: &str) -> &'a str {
+fn reference<'a>(journey: &'a Node, field: &str) -> &'a str {
     match journey.get(field) {
-        Some(Value::Object(o)) => o.get("value").and_then(Value::as_str).unwrap_or(""),
+        Some(v @ Node::Object(_)) => v.get("value").and_then(Node::as_str).unwrap_or(""),
         Some(v) => v.as_str().unwrap_or(""),
         None => "",
     }
 }
 
 impl<'a> Journey<'a> {
-    fn of(position: usize, entity: &'a Value) -> Option<Journey<'a>> {
+    fn of(position: usize, entity: &'a Node) -> Option<Journey<'a>> {
         let vehicle_ref = reference(entity, "DatedVehicleJourneyRef");
         let line = reference(entity, "LineRef");
         if vehicle_ref.is_empty() || line.is_empty() {
@@ -47,7 +47,7 @@ impl<'a> Journey<'a> {
             .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
             .map_or(0, |t| t.timestamp_millis());
         let mut aimed_by_stop: HashMap<&str, Vec<i64>> = HashMap::new();
-        let calls = siri::estimated_calls(entity).map_or(&[][..], Vec::as_slice);
+        let calls = siri::estimated_calls(entity).unwrap_or_default();
         for call in calls {
             let stop = split_colon(reference(call, "StopPointRef")).get(3).copied();
             let aimed = siri::text(call, siri::AIMED_DEPARTURE)
@@ -119,7 +119,7 @@ fn merge_family(family: &mut [Journey], dropped: &mut HashSet<usize>) {
 }
 
 /// Returns the journeys to keep, in their original order, and how many were dropped.
-pub fn merge_mirrored_journeys(entities: Vec<&Value>) -> (Vec<&Value>, usize) {
+pub fn merge_mirrored_journeys(entities: Vec<&Node>) -> (Vec<&Node>, usize) {
     let mut families: HashMap<String, Vec<Journey>> = HashMap::new();
     for (position, &entity) in entities.iter().enumerate() {
         if let Some(journey) = Journey::of(position, entity) {
@@ -144,9 +144,9 @@ pub fn merge_mirrored_journeys(entities: Vec<&Value>) -> (Vec<&Value>, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{json, Value};
 
-    fn journey(reference: &str, recorded: &str, aimed: &[(&str, &str)]) -> Value {
+    fn journey(reference: &str, recorded: &str, aimed: &[(&str, &str)]) -> Node {
         let calls: Vec<Value> = aimed
             .iter()
             .map(|(stop, time)| {
@@ -154,15 +154,15 @@ mod tests {
                        "AimedDepartureTime": format!("2026-07-13T{time}:00Z")})
             })
             .collect();
-        json!({"DatedVehicleJourneyRef": {"value": reference}, "LineRef": {"value": "STIF:Line::C01:"},
+        Node::from(json!({"DatedVehicleJourneyRef": {"value": reference}, "LineRef": {"value": "STIF:Line::C01:"},
                "DestinationRef": {"value": "STIF:StopPoint:Q:9:"},
                "RecordedAtTime": format!("2026-07-13T{recorded}:00Z"),
-               "EstimatedCalls": {"EstimatedCall": calls}})
+               "EstimatedCalls": {"EstimatedCall": calls}}))
     }
 
     const CALLS: [(&str, &str); 2] = [("1", "10:00"), ("2", "10:05")];
 
-    fn kept(journeys: &[Value]) -> Vec<String> {
+    fn kept(journeys: &[Node]) -> Vec<String> {
         let (kept, _) = merge_mirrored_journeys(journeys.iter().collect());
         kept.iter()
             .map(|j| siri::value(j, "DatedVehicleJourneyRef").unwrap().to_owned())

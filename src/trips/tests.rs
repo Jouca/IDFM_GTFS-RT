@@ -1,6 +1,6 @@
 //! End-to-end cycles of the generator on the fixture line, plus the pure rules.
 
-use serde_json::json;
+use serde_json::{json, Value};
 
 use super::*;
 use crate::gtfs::fixture;
@@ -29,12 +29,9 @@ fn journey(vehicle: &str, calls: Vec<Value>) -> Value {
         "EstimatedCalls": {"EstimatedCall": calls}})
 }
 
-fn payload(journeys: Vec<Value>) -> Value {
-    let mut payload = siri::empty_payload();
-    *payload
-        .pointer_mut("/Siri/ServiceDelivery/EstimatedTimetableDelivery/0/EstimatedJourneyVersionFrame/0/EstimatedVehicleJourney")
-        .unwrap() = Value::Array(journeys);
-    payload
+fn payload(journeys: Vec<Value>) -> Node {
+    Node::from(json!({"Siri": {"ServiceDelivery": {"EstimatedTimetableDelivery": [
+        {"EstimatedJourneyVersionFrame": [{"EstimatedVehicleJourney": journeys}]}]}}}))
 }
 
 fn on_time_journey() -> Value {

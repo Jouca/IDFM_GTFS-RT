@@ -6,6 +6,7 @@ pub mod cached;
 pub mod config;
 pub mod gtfs;
 pub mod http;
+pub mod json;
 pub mod pb;
 pub mod trips;
 pub mod util;
