@@ -10,14 +10,13 @@
 </div>
 
 <div align="center">
-   <img src="https://img.shields.io/badge/Java-21-orange?style=for-the-badge&logo=openjdk" alt="Java 21"></img>
-   <img src="https://img.shields.io/badge/Spring%20Boot-4.1.2-brightgreen?style=for-the-badge&logo=springboot" alt="Spring Boot"></img>
+   <img src="https://img.shields.io/badge/Rust-stable-orange?style=for-the-badge&logo=rust" alt="Rust"></img>
    <img src="https://img.shields.io/badge/License-MIT-blue?style=for-the-badge" alt="License"></img>
 </div>
 
 # IDFM GTFS-RT Bridge
 
-A Spring Boot application that bridges IDFM (Île-de-France Mobilités) real-time transit data to GTFS-Realtime.
+A Rust service that bridges IDFM (Île-de-France Mobilités) real-time transit data to GTFS-Realtime.
 
 ## 📋 Overview
 
@@ -43,7 +42,7 @@ If you want to **directly get feeds messages online**, you can use my **own HTTP
 - 🔄 **Scheduled Updates**: Periodic data synchronization with configurable intervals
 - 🐋 **Docker Support**: Easy deployment with Docker and Docker Compose
 - 📊 **Trip Matching**: Intelligent matching of real-time data with scheduled GTFS trips
-- 🗄️ **SQLite Database**: Local GTFS data storage for fast access
+- 🧠 **In-memory GTFS**: The static feed is loaded straight from the ZIP into indexed memory structures, with no database
 - ⚡ **High Performance**: Optimized for handling large transit networks
 - 🚉 **Platform/Track Assignment**: Real-time platform codes via `stop_time_properties.assigned_stop_id` sourced from SIRI Lite `ExpectedQuayRef`, included directly in the main trip updates feed
 - 🗺️ **Enriched GTFS Static**: `stops.txt` enriched with `platform_code` and missing quay stops created from IDFM open-data
@@ -52,54 +51,33 @@ If you want to **directly get feeds messages online**, you can use my **own HTTP
 
 ## 🛠️ Technology Stack
 
-- **Java 21**: Language level of the code (the Docker image builds and runs it on Java 25 LTS)
-- **Spring Boot 4.1.2**: Application framework with scheduling support
-- **GTFS Realtime Bindings 0.2.0**: Protocol Buffer handling
-- **SQLite 3.54.1.0**: Local database storage
-- **Jackson Databind**: JSON processing
-- **Apache Commons DBCP2 2.14.0**: Database connection pooling
-- **Maven**: Build and dependency management
-- **Docker**: Containerization
-- **JaCoCo 0.8.16**: Code coverage reporting
+- **Rust** (stable): a single native binary
+- **tokio** + **axum**: HTTP server
+- **prost**: GTFS-Realtime Protocol Buffers, generated from the official `proto/gtfs-realtime.proto`
+- **rayon**: parallel trip matching
+- **ureq**, **zip**, **csv**, **quick-xml**, **serde_json**: fetching and parsing
+- **Docker**: containerization
 
 ## 📦 Prerequisites
 
-- Java 21 or higher
-- Maven 3.6+
-- Docker & Docker Compose (for containerized deployment)
-- Node.js 22+ (for gtfs-import tool)
-- IDFM API Key (required for accessing real-time data)
+- Docker & Docker Compose, or a Rust toolchain to build from source
+- An IDFM PRIM API key (required for real-time data)
+- About 2.5 GB of free memory (peak while the static GTFS is being replaced)
 
 ## 🚀 Quick Start
 
-### GTFS Database Setup
-
-Before running the application, you need to set up the GTFS static data database:
-
-1. **Download GTFS data** from IDFM or specify `GTFS_URL` in your `.env` file
-2. **Import GTFS into SQLite** using the gtfs-import tool (Node.js required):
-   ```bash
-   # Install node-gtfs globally
-   npm install -g gtfs
-   
-   # Import GTFS data
-   gtfs-import --gtfsPath=/path/to/gtfs.zip --sqlitePath=gtfs.db
-   ```
-3. **Place `gtfs.db`** in the project root directory
-
-The application will use this database to match real-time updates with scheduled trips.
+There is no database to set up: the application downloads the GTFS, enriches it and loads it into memory by itself.
 
 ### Using Pre-built Docker Image from GitHub Container Registry (Recommended)
 
-1. **Create a `.env` file from the example**
-
-    You need to create a `.env` file based on the provided `.env.example`:
+1. **Create a `.env` file** from `.env.example`
 
 2. **Run the container**
    ```bash
    docker run -d \
      --name gtfs_app \
      --env-file .env \
+     -v gtfs_data:/app/gtfs-data \
      -p 8507:8507 \
      ghcr.io/jouca/idfm_gtfs-rt:latest
    ```
@@ -108,80 +86,43 @@ The application will use this database to match real-time updates with scheduled
 
 ### Using Docker Compose (Build from Source)
 
-1. **Clone the repository**
-   ```bash
-   git clone https://github.com/Jouca/IDFM_GTFS-RT.git
-   cd IDFM_GTFS-RT
-   ```
+```bash
+git clone https://github.com/Jouca/IDFM_GTFS-RT.git
+cd IDFM_GTFS-RT
+cp .env.example .env   # then edit it
+docker compose up -d
+```
 
-2. **Create environment file**
-   ```bash
-   cp .env.example .env
-   # Edit .env with your configuration
-   ```
-
-3. **Build and run with Docker Compose**
-   ```bash
-   docker compose up -d
-   ```
-
-The application will be available at `http://localhost:8507`
+The provided `docker-compose.yml` is the one of the public instance: it relies on an external `proxy` network (Traefik) and publishes no port. Adapt it to your setup.
 
 ### Manual Installation
 
-1. **Clone and build**
-   ```bash
-   git clone https://github.com/Jouca/IDFM_GTFS-RT.git
-   cd IDFM_GTFS-RT
-   mvn clean package
-   ```
+```bash
+cargo build --release
+./target/release/idfm-gtfs-rt
+```
 
-2. **Run the application**
-   ```bash
-   java -jar target/idfm_gtfs_rt-1.0.6.jar
-   ```
+Runtime files are written in the working directory, the GTFS archives in `gtfs-data/`.
 
 ## 🔧 Configuration
 
-Configuration is managed through `application.properties` and environment variables:
+Settings come from environment variables, completed by a `.env` file in the working directory (or `/app/.env`). Real environment variables win.
 
-```properties
-# Application name (configurable via SPRING_APPLICATION_NAME env var)
-spring.application.name=${SPRING_APPLICATION_NAME:idfm_gtfs_rt}
+| Variable | Default | Role |
+|---|---|---|
+| `API_KEY` | none | PRIM API key |
+| `ODS_TOKEN` | none | data.iledefrance-mobilites.fr token (elevator dataset) |
+| `SERVER_PORT` | `8507` | HTTP port |
+| `GTFS_URL` | IDFM GTFS | Static GTFS ZIP |
+| `GTFSRT_TRIPS_INTERVAL_MS` | `90000` | Trip updates cycle (PRIM quota: 1500 requests a day) |
+| `GTFSRT_ALERTS_INTERVAL_MS` | `30000` | Alerts cycle |
+| `GTFSRT_PLAUSIBILITY_MAX_DELAY_MINUTES` | `180` | Delay beyond which a journey is not published |
+| `SPRING_PROFILES_ACTIVE` | none | `debug` exposes the debug endpoints (name kept for compatibility) |
+| `GTFSRT_DEBUG_DUMP` | `false` | Write `entities_trips.json`, used by `/getEntities` |
+| `SIRI_URL`, `ALERTS_URL`, `ELEVATORS_URL`, `NETEX_URL` | IDFM | Override the data sources, e.g. to test against recordings |
+| `RUST_LOG` | `info` | Log level |
 
-# Server port (default: 8507, configurable via SERVER_PORT env var)
-server.port=${SERVER_PORT:8507}
-
-# Minutes around now (+/-) to include theoretical trips as CANCELED if missing in realtime
-gtfsrt.cancellation.window.minutes=120
-
-# Logging Configuration
-logging.level.root=INFO
-logging.level.org.jouca.idfm_gtfs_rt=INFO
-logging.pattern.console=%d{yyyy-MM-dd HH:mm:ss} [%thread] %-5level %logger{36} - %msg%n
-```
-
-### Environment Variables
-
-Create a `.env` file with the following variables:
-
-```env
-# Spring Application Configuration
-SPRING_APPLICATION_NAME=idfm_gtfs_rt
-
-# Server Configuration
-SERVER_PORT=8507
-
-# API Configuration
-# Your API key for accessing IDFM services
-API_KEY=your_api_key_here
-
-# (OPTIONAL) GTFS Data Source
-# URL to download the GTFS static data (ZIP file)
-GTFS_URL=https://example.com/path/to/gtfs.zip
-```
-
-See `.env.example` for a complete template with all available configuration options.
+The static GTFS is checked at startup, then at 03:00, 08:00, 13:00 and 17:00 (container local time, UTC by default). An unchanged source is rebuilt once a day at most.
 
 ## 📡 API Endpoints
 
@@ -234,8 +175,8 @@ Download the enriched GTFS static ZIP file
 **Response**: A ZIP file equivalent to the standard IDFM GTFS feed with the following enrichments:
 
 **`stops.txt`**
-- `platform_code` column populated for existing quay-level stops (e.g. `IDFM:471134`) using the `publiccode` field from the IDFM `arrets-transporteur` open-data dataset
-- New rows appended for quay stops present in the open-data but missing from the standard GTFS feed, with coordinates and `parent_station` resolved from the IDFM `relations` dataset
+- `platform_code` column populated for existing quay-level stops (e.g. `IDFM:471134`) from the IDFM NeTEx stop referential (PRIM)
+- New rows appended for quay stops present in the referential but missing from the standard GTFS feed, with coordinates and `parent_station`
 - Virtual elevator stops (`location_type=2`, `stop_id=IDFM:elevator:{id}`) added for stations where no entrance node already exists
 
 **`pathways.txt`** *(generated)*
@@ -253,154 +194,72 @@ curl -O http://localhost:8507/gtfs
 ### GET `/siri-lite` *(debug profile only)*
 Download the raw SIRI-Lite data as pretty-printed JSON
 
-**Response**: JSON file containing the last SIRI-Lite response fetched from IDFM, formatted with 4-space indentation. Only available when the application is started with the `debug` Spring profile.
+**Response**: JSON file containing the last SIRI-Lite response fetched from IDFM, formatted with 4-space indentation. Only available when the application is started with `SPRING_PROFILES_ACTIVE=debug`.
 
 ---
 
 ### GET `/alerts-data` *(debug profile only)*
 Download the raw alerts data as pretty-printed JSON
 
-**Response**: JSON file containing the last alerts response fetched from IDFM, formatted with 4-space indentation. Only available when the application is started with the `debug` Spring profile.
+**Response**: JSON file containing the last alerts response fetched from IDFM, formatted with 4-space indentation. Only available when the application is started with `SPRING_PROFILES_ACTIVE=debug`.
 
 ## 🏗️ Project Structure
 
 ```
-idfm_gtfs-rt/
-├── src/main/java/org/jouca/idfm_gtfs_rt/
-│   ├── GTFSRTApplication.java       # Main application entry point
-│   ├── controller/
-│   │   └── GTFSRTController.java    # REST API endpoints
-│   ├── fetchers/
-│   │   ├── AlertFetcher.java        # Fetches alert data
-│   │   ├── ElevatorEnricher.java    # Fetches elevator data; adds pathways.txt and elevator stops
-│   │   ├── GTFSEnricher.java        # Enriches GTFS stops with platform_code, missing quays, and elevators
-│   │   ├── GTFSFetcher.java         # Fetches and imports GTFS static data
-│   │   └── SiriLiteFetcher.java     # Fetches SIRI-Lite data
-│   ├── finders/
-│   │   └── TripFinder.java          # Matches real-time data to trips
-│   ├── generator/
-│   │   ├── AlertGenerator.java      # Generates GTFS-RT alerts (transit + elevator outages)
-│   │   ├── ElevatorAlertGenerator.java # Appends ACCESSIBILITY_ISSUE alerts for out-of-service elevators
-│   │   └── TripUpdateGenerator.java # Generates GTFS-RT trip updates with platform assignments
-│   ├── records/
-│   │   └── EstimatedCall.java       # Data models
-│   └── services/
-│       └── ScheduledTasks.java      # Background data update tasks
-├── docker-compose.yml               # Docker Compose configuration
-├── Dockerfile                       # Docker image definition
-└── pom.xml                         # Maven dependencies
+src/
+├── main.rs, app.rs     # Entry point, HTTP server and periodic jobs
+├── config.rs           # Environment settings
+├── http.rs             # Endpoints, validators, compression
+├── alerts.rs           # Disruption and elevator alerts, stop closures
+├── gtfs/
+│   ├── mod.rs          # In-memory GTFS and its indexes
+│   ├── fetch.rs        # Download, rebuild decision, loading
+│   ├── repair.rs       # Fixes of known defects of the archive
+│   ├── enrich.rs       # Platform codes, missing quays, elevator pathways, fares
+│   └── finder.rs       # Matching real-time calls to scheduled trips
+├── trips/              # SIRI-Lite to TripUpdates
+└── pb/                 # Generated GTFS-Realtime types
 ```
 
 ## 🔄 How It Works
 
-1. **Data Fetching**: The application periodically fetches GTFS static data and real-time updates from IDFM
-2. **GTFS Enrichment**: After downloading the GTFS ZIP, `GTFSEnricher` produces an enriched copy (`IDFM-gtfs-enriched.zip`) by:
-   - Populating `platform_code` in `stops.txt` for all quay-level stops using IDFM `arrets-transporteur` open-data
-   - Appending new rows for quay stops present in the open-data but absent from the GTFS, with coordinates and `parent_station` from IDFM `relations` open-data
-   - Adding virtual elevator stops (`location_type=2`) and generating `pathways.txt` with elevator connections (`pathway_mode=5`) via `ElevatorEnricher`, sourced from IDFM `etat-des-ascenseurs` open-data
-3. **Trip Matching**: Real-time SIRI-Lite data is matched with scheduled trips using `TripFinder`
-4. **Format Conversion**: Data is converted to GTFS-RT Protocol Buffers
-5. **Platform Assignment**: `stop_time_properties.assigned_stop_id` is added to each `StopTimeUpdate` where SIRI Lite provides an `ExpectedQuayRef`, directly in `gtfs-rt-trips-idfm.pb`
-6. **Elevator Alerts**: Out-of-service elevators are appended as `ACCESSIBILITY_ISSUE` alerts to the GTFS-RT alerts feed by `ElevatorAlertGenerator`
-7. **File Generation**: Updated feeds are written to `.pb` and `.json` files
-8. **API Serving**: REST endpoints serve the latest feed data to clients
+1. The static GTFS is downloaded, repaired and enriched into `gtfs-data/IDFM-gtfs-enriched.zip`:
+   - `platform_code` and missing quays in `stops.txt`, from the IDFM NeTEx referential
+   - elevator entrances and `pathways.txt` (`pathway_mode=5`), from `etat-des-ascenseurs`
+   - GTFS-Fares v2 files
+2. It is loaded into memory and swapped in atomically, so requests and cycles are never interrupted.
+3. Each cycle, SIRI-Lite journeys are matched to scheduled trips and published as TripUpdates, with `stop_time_properties.assigned_stop_id` where a platform is known.
+4. Disruptions become alerts; blocking ones also mark the closed stops `SKIPPED` in the TripUpdates.
+5. Out-of-service elevators become `ACCESSIBILITY_ISSUE` alerts.
 
-### Data Flow
-
-```
-IDFM arrets-transporteur ──┐
-IDFM relations.csv         ├──► GTFSEnricher ──► IDFM-gtfs-enriched.zip  (platform_code, missing quays)
-IDFM etat-des-ascenseurs ──┘         │                    + pathways.txt  (elevator connections)
-                                     │
-SIRI Lite (ExpectedQuayRef) ─────────┴──► gtfs-rt-trips-idfm.pb          (assigned_stop_id)
-
-IDFM etat-des-ascenseurs ──────────────► gtfs-rt-alerts-idfm.pb          (ACCESSIBILITY_ISSUE)
-```
-
-Consumers combine the enriched GTFS with the trip updates feed: the enriched GTFS provides `platform_code` per quay stop and elevator pathway data, while the trip updates feed provides real-time quay assignments via `assigned_stop_id`.
+If the enrichment fails, the source archive is served as is. If SIRI is unavailable for 10 cycles in a row, the feed is published without real-time data.
 
 ## 🐳 Docker Deployment
 
-The application is containerized for easy deployment:
-
-- **Memory Limit**: 12GB
-- **CPU Limit**: 8 cores
-- **Port**: 8507
-- **Network**: Isolated bridge network (`gtfs_net`)
-- **Restart Policy**: unless-stopped (automatically restarts on failure)
-
-### Docker Commands
+`docker-compose.yml` sets a 4 GB memory limit and 8 CPUs, on port 8507.
 
 ```bash
-# Build and start
-docker compose up -d
-
-# Build without cache
-docker compose build --no-cache
-
-# View logs
-docker compose logs -f
-
-# Stop services
-docker compose down
-
-# Stop and remove volumes
-docker compose down -v
-
-# Restart services
-docker compose restart
+make deploy              # build, restart and drop the dangling images
+docker compose logs -f   # follow the logs
+docker compose down      # stop
 ```
-
-### Resource Limits
-
-The Docker container is configured with the following resource limits:
-- **Memory**: 12GB
-- **CPUs**: 8 cores
-- **Restart Policy**: unless-stopped
 
 ## 🧪 Testing
 
-Run tests with Maven:
-
 ```bash
-mvn test
+cargo test
+cargo clippy --all-targets
 ```
 
-### Code Coverage
-
-The project includes JaCoCo for code coverage analysis. After running tests, view the coverage report:
+Without a local toolchain:
 
 ```bash
-mvn test
-open target/site/jacoco/index.html
+docker run --rm -v "$PWD:/app" -w /app rust:1-bookworm cargo test
 ```
-
-Coverage reports are available in:
-- HTML format: `target/site/jacoco/index.html`
-- XML format: `target/site/jacoco/jacoco.xml`
-- CSV format: `target/site/jacoco/jacoco.csv`
 
 ## 📝 Development
 
-### Building from Source
-
-```bash
-# Clean and build
-mvn clean package
-
-# Skip tests
-mvn clean package -DskipTests
-
-# Run locally
-mvn spring-boot:run
-```
-
-### Adding Dependencies
-
-Edit `pom.xml` and run:
-```bash
-mvn dependency:resolve
-```
+`src/pb/transit_realtime.rs` is generated with `prost-build` from `proto/gtfs-realtime.proto` and committed, so that building needs no `protoc`. Regenerate it only when the specification changes.
 
 ## 🤝 Contributing
 
@@ -426,56 +285,27 @@ This project is licensed under the MIT License - see the LICENSE file for detail
 
 - [IDFM (Île-de-France Mobilités)](https://www.iledefrance-mobilites.fr/) for providing transit data
 - [MobilityData](https://mobilitydata.org/) for GTFS-Realtime specifications
-- [NodeGTFS](https://github.com/BlinkTagInc/node-gtfs) for providing a library for decompressing a GTFS file into a SQLite database
 
 ## 📚 Resources
 
 - [GTFS-Realtime Specification](https://gtfs.org/realtime/)
 - [SIRI-Lite Documentation](https://www.siri-cen.eu/)
-- [Spring Boot Documentation](https://spring.io/projects/spring-boot)
 - [API for GTFS-RT Trips: Next Departures (Île-de-France Mobilités platform) – Global Query](https://prim.iledefrance-mobilites.fr/en/apis/idfm-ivtr-requete_globale)
 - [API for GTFS-RT Alerts: Traffic Info Messages – Global Query](https://prim.iledefrance-mobilites.fr/en/apis/idfm-disruptions_bulk)
 
-## � Troubleshooting
+## 🔍 Troubleshooting
 
-### Common Issues
+**No data in the feeds**
+- Check that `API_KEY` is set and valid, and read the logs for HTTP errors
+- Trip updates start once the static GTFS is loaded; the first start downloads and enriches it
+- Check that `GTFS_URL`, if set, points to a valid GTFS ZIP
 
-**Application won't start**
-- Verify Java 21 or higher is installed: `java -version`
-- Check if port 8507 is available: `lsof -i :8507`
-- Ensure `.env` file is properly configured
-- Verify API_KEY is set in `.env` file
+**The container is killed**
+- Check that `mem_limit` leaves room for the peak during a GTFS replacement (about 2.5 GB)
 
-**Docker container exits immediately**
-- Check container logs: `docker compose logs -f`
-- Verify `.env` file exists and is properly formatted
-- Ensure sufficient system resources (12GB RAM, 8 CPU cores)
+**Debug logging**: set `RUST_LOG=debug`.
 
-**No data in feeds**
-- Verify API_KEY is valid
-- Check logs for API connection errors
-- Ensure GTFS database (`gtfs.db`) is present and not corrupted
-- Verify GTFS_URL (if set) points to a valid GTFS ZIP file
-
-**High memory usage**
-- This is expected for large transit networks
-- Adjust `mem_limit` in `docker-compose.yml` if needed
-- Monitor with: `docker stats gtfs_app`
-
-### Logging
-
-To enable debug logging, update `application.properties`:
-
-```properties
-logging.level.org.jouca.idfm_gtfs_rt=DEBUG
-```
-
-Or set in `.env`:
-```env
-LOGGING_LEVEL_ORG_JOUCA_IDFM_GTFS_RT=DEBUG
-```
-
-## �🐛 Issues
+## 🐛 Issues
 
 If you encounter any issues, please file a bug report on the [GitHub Issues](https://github.com/Jouca/IDFM_GTFS-RT/issues) page.
 

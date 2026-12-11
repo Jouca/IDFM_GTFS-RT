@@ -1,48 +1,18 @@
-HELP.md
 target/
-!.mvn/wrapper/maven-wrapper.jar
-!**/src/main/**/target/
-!**/src/test/**/target/
 
-### STS ###
-.apt_generated
-.classpath
-.factorypath
-.project
-.settings
-.springBeans
-.sts4-cache
-
-### IntelliJ IDEA ###
+### Editors ###
 .idea
-*.iws
 *.iml
-*.ipr
-
-### NetBeans ###
-/nbproject/private/
-/nbbuild/
-/dist/
-/nbdist/
-/.nb-gradle/
-build/
-!**/src/main/**/build/
-!**/src/test/**/build/
-
-### VS Code ###
 .vscode/
 .claude/
 
+### Runtime files ###
 .env
-gtfs.db
-gtfs.db-shm
-gtfs.db-wal
-getAll.xml
-extracted-gtfs/
-IDFM-gtfs.zip
-IDFM-gtfs-enriched.zip
-object_codes_extension.txt
-stop_extensions.txt
+gtfs-data/
+*.pb
+alerts_data.json
+sirilite_data.json
+entities_trips.json
 
 ### Dashboard (privé, ne pas publier sur GitHub) ###
 src/main/java/org/jouca/idfm_gtfs_rt/dashboard/

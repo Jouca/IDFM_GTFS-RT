@@ -23,16 +23,17 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
-      - name: Set up JDK 25 (the runtime of the Docker image)
-        uses: actions/setup-java@v6
-        with:
-          java-version: 25
-          distribution: 'temurin' # same JDK as the Docker image (eclipse-temurin:25)
-      - name: Cache Maven packages
+      - name: Set up the stable Rust toolchain
+        run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - name: Cache Cargo packages
         uses: actions/cache@v6
         with:
-          path: ~/.m2
-          key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml') }}
-          restore-keys: ${{ runner.os }}-m2
-      - name: Build and test
-        run: mvn -B verify
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo
+      - name: Lint
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --locked

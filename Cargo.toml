@@ -1,0 +1,33 @@
+[package]
+name = "idfm-gtfs-rt"
+version = "2.0.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+arc-swap = "1"
+axum = "0.8"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+chrono-tz = "0.10"
+csv = "1"
+dotenvy = "0.15"
+httpdate = "1"
+prost = "0.14"
+quick-xml = "0.42"
+rayon = "1"
+regex = "1"
+serde = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "fs"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.7", features = ["compression-gzip", "fs"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ureq = "3"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

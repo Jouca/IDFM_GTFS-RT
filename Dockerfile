@@ -1,41 +1,28 @@
 # ---- Build stage ----
-FROM eclipse-temurin:25.0.5_8-jdk-jammy AS builder
+FROM rust:1-bookworm AS builder
 
 WORKDIR /app
 
-RUN apt-get update && apt-get install -y maven && apt-get clean
+# Dependencies first, so that a source change does not rebuild them
+COPY Cargo.toml Cargo.lock ./
+RUN mkdir src && echo 'fn main() {}' > src/main.rs && touch src/lib.rs \
+    && cargo build --release --locked \
+    && rm -rf src
 
-COPY pom.xml .
 COPY src ./src
-
-RUN mvn clean package -DskipTests
+RUN touch src/main.rs src/lib.rs && cargo build --release --locked
 
 # ---- Runtime stage ----
-FROM eclipse-temurin:25.0.5_8-jre-jammy
+FROM debian:bookworm-slim
 
 LABEL project=gtfs-rt
 
 WORKDIR /app
 
-# Install only runtime dependencies (no JDK, no Maven)
-RUN apt-get update && apt-get install -y \
-    curl \
-    bash \
-    sqlite3 \
-    gnupg \
-    && apt-get clean
-
-# Install Node.js 22 from NodeSource
-RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
-    && apt-get install -y nodejs \
-    && apt-get clean
-
-# Install gtfs-import globally using npm
-RUN npm install -g gtfs
-
-# Copy only the built jar from the builder stage
-COPY --from=builder /app/target/idfm_gtfs_rt-1.0.6.jar target/idfm_gtfs_rt-1.0.6.jar
+COPY --from=builder /app/target/release/idfm-gtfs-rt /usr/local/bin/idfm-gtfs-rt
 
 RUN mkdir -p /app/gtfs-data
 
-CMD ["java", "--enable-native-access=ALL-UNNAMED", "-Xms2g", "-Xmx8g", "-jar", "target/idfm_gtfs_rt-1.0.6.jar"]
+EXPOSE 8507
+
+CMD ["idfm-gtfs-rt"]
