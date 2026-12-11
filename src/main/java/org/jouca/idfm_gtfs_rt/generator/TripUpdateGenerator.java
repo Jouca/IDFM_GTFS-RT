@@ -156,6 +156,9 @@ public class TripUpdateGenerator {
     private final java.util.concurrent.atomic.AtomicInteger implausibleDelayDrops =
             new java.util.concurrent.atomic.AtomicInteger();
 
+    /** Stops already served by the running trips, kept in their TripUpdate until they end. */
+    private final PassedStopHistory passedStops = new PassedStopHistory();
+
     /** Judges whether a SIRI payload can be trusted (volume guard) and when to publish without real-time data. */
     private final SiriHealth siriHealth = new SiriHealth();
 
@@ -1183,7 +1186,7 @@ public class TripUpdateGenerator {
 
         builtEntities.addAll(blacklistedBuilt);
 
-        addEntitiesToFeed(dropElapsedStops(builtEntities), feedMessage);
+        addEntitiesToFeed(restorePassedStops(builtEntities), feedMessage);
         cleanupStaleTripStates();
 
         System.out.println("Total trips in GTFS-RT feed: " + feedMessage.getEntityCount());
@@ -1195,19 +1198,20 @@ public class TripUpdateGenerator {
         exportDebugData(entitiesTrips);
     }
 
-    /** Strips elapsed stops from every entity and drops the trips that have nothing left to predict. */
-    private List<IndexedEntity> dropElapsedStops(List<IndexedEntity> entities) {
+    /** Restores the served stops of every running trip and drops the trips that have nothing left to predict. */
+    private List<IndexedEntity> restorePassedStops(List<IndexedEntity> entities) {
         long now = Instant.now().getEpochSecond();
         List<IndexedEntity> result = new ArrayList<>(entities.size());
         int dropped = 0;
         for (IndexedEntity indexed : entities) {
-            GtfsRealtime.FeedEntity pruned = ElapsedStopPruner.prune(indexed.entity(), now);
-            if (pruned == null) {
+            GtfsRealtime.FeedEntity restored = passedStops.apply(indexed.entity(), now);
+            if (restored == null) {
                 dropped++;
             } else {
-                result.add(pruned == indexed.entity() ? indexed : new IndexedEntity(indexed.index(), pruned));
+                result.add(restored == indexed.entity() ? indexed : new IndexedEntity(indexed.index(), restored));
             }
         }
+        passedStops.expire(now);
         if (dropped > 0) {
             System.out.println("Dropped " + dropped + " trips with no upcoming stop left.");
         }
@@ -1753,11 +1757,57 @@ public class TripUpdateGenerator {
         GtfsRealtime.FeedEntity feedEntity = buildFeedEntity(tripId, state, tripMeta,
                 p.directionInfo().directionIdForMatching(),
                 p.lineId(), p.estimatedCalls(), p.destinationId());
+        passedStops.record(tripId, feedEntity.getTripUpdate().getTrip().getStartDate(),
+                recordedStopTimes(p.entity(), tripId), currentEpochSecond);
 
         if (entitiesTrips != null) {
             entitiesTrips.put(tripId, p.entity());
         }
         return new IndexedEntity(p.index(), feedEntity);
+    }
+
+    /**
+     * The stops SIRI reports as served ({@code RecordedCalls}, given by some producers only), with the actual
+     * times when there are any.
+     */
+    private List<GtfsRealtime.TripUpdate.StopTimeUpdate> recordedStopTimes(JsonNode entity, String tripId) {
+        List<JsonNode> calls = new ArrayList<>();
+        entity.path("RecordedCalls").path("RecordedCall").forEach(calls::add);
+        calls.sort(Comparator.comparingInt(call -> call.path("Order").asInt()));
+
+        List<GtfsRealtime.TripUpdate.StopTimeUpdate> result = new ArrayList<>(calls.size());
+        List<String> usedSequences = new ArrayList<>();
+        for (JsonNode call : calls) {
+            String stopCode = refCode(call.path(FIELD_STOP_POINT_REF).path(FIELD_VALUE).asText(null));
+            String stopId = stopCode == null ? null : TripFinder.resolveStopId(stopCode);
+            if (stopId == null) {
+                continue;
+            }
+            String stopSequence = TripFinder.findStopSequence(tripId, stopId, usedSequences);
+            if (stopSequence == null) {
+                continue;
+            }
+            usedSequences.add(stopSequence);
+
+            GtfsRealtime.TripUpdate.StopTimeUpdate.Builder stu = GtfsRealtime.TripUpdate.StopTimeUpdate.newBuilder()
+                    .setStopSequence(Integer.parseInt(stopSequence))
+                    .setStopId(stopId);
+            String arrival = call.path("ActualArrivalTime")
+                    .asText(call.path(FIELD_EXPECTED_ARRIVAL_TIME).asText(null));
+            String departure = call.path("ActualDepartureTime")
+                    .asText(call.path(FIELD_EXPECTED_DEPARTURE_TIME).asText(null));
+            if (arrival != null) {
+                stu.getArrivalBuilder().setTime(parseTime(arrival));
+            }
+            if (departure != null) {
+                stu.getDepartureBuilder().setTime(parseTime(departure));
+            }
+            handleCancellationStatus(call, stu);
+            if (stu.hasArrival() || stu.hasDeparture() || stu.hasScheduleRelationship()) {
+                result.add(stu.build());
+            }
+        }
+        return result;
     }
 
     /**
