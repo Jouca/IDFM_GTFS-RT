@@ -141,6 +141,17 @@ impl Unmatched {
     }
 }
 
+/// Where a trip must go for the destination SIRI gives.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// It ends at that very stop.
+    Terminus,
+    /// It calls at that very stop.
+    Stop,
+    /// It calls somewhere in the station: SIRI often names another quay than the timetable.
+    Station,
+}
+
 /// Total gap of a candidate within one window, `None` when it is not credible.
 fn evaluate(candidate: &Candidate, calls: &[(Option<u32>, i64)], window: (i64, i64)) -> Option<i64> {
     let mut total = 0;
@@ -170,7 +181,7 @@ impl Gtfs {
         calls: &[(Option<u32>, i64)],
         direction_id: Option<u32>,
         date: NaiveDate,
-        partial_destination: bool,
+        reach: Reach,
     ) -> Vec<Candidate<'a>> {
         let destination = match query.destination {
             None => None,
@@ -190,10 +201,13 @@ impl Gtfs {
             }
             let rows = self.times(trip);
             if let Some(destination) = destination {
-                let reaches = if partial_destination {
-                    rows.iter().any(|r| r.stop == destination)
-                } else {
-                    rows.last().is_some_and(|r| r.stop == destination)
+                let reaches = match reach {
+                    Reach::Terminus => rows.last().is_some_and(|r| r.stop == destination),
+                    Reach::Stop => rows.iter().any(|r| r.stop == destination),
+                    Reach::Station => {
+                        let station = self.station_of(destination);
+                        rows.iter().any(|r| self.station_of(r.stop) == station)
+                    }
                 };
                 if !reaches {
                     continue;
@@ -242,7 +256,7 @@ impl Gtfs {
         let serving = |destination: Option<&str>| {
             let relaxed = Query { destination, headsign: None, ..query.clone() };
             days.iter().any(|&date| {
-                self.candidates(&relaxed, &calls, None, date, true).iter().any(|candidate| {
+                self.candidates(&relaxed, &calls, None, date, Reach::Station).iter().any(|candidate| {
                     let served = calls.iter().filter(|(stop, _)| candidate.times.iter().any(|(s, _)| Some(*s) == *stop));
                     served.count() >= required
                 })
@@ -259,7 +273,7 @@ impl Gtfs {
 
     /// The trip whose schedule is closest to the calls, trying progressively looser constraints:
     /// today then yesterday (early morning), with then without the direction, and finally with the
-    /// destination anywhere in the trip.
+    /// destination anywhere in the trip, then anywhere in its station.
     pub fn find_trip(&self, query: &Query) -> Option<String> {
         let first = query.calls.first()?;
         let calls: Vec<(Option<u32>, i64)> = query
@@ -276,15 +290,15 @@ impl Gtfs {
         if query.direction_id.is_some() {
             directions.push(None);
         }
-        let mut destination_modes = vec![false];
-        if query.destination.is_some() {
-            destination_modes.push(true);
-        }
+        let reaches: &[Reach] = match query.destination {
+            Some(_) => &[Reach::Terminus, Reach::Stop, Reach::Station],
+            None => &[Reach::Terminus],
+        };
 
-        for &partial in &destination_modes {
+        for &reach in reaches {
             for &direction in &directions {
                 for &date in &days {
-                    let candidates = self.candidates(query, &calls, direction, date, partial);
+                    let candidates = self.candidates(query, &calls, direction, date, reach);
                     if candidates.is_empty() {
                         continue;
                     }
@@ -507,5 +521,22 @@ mod tests {
         assert_eq!(why("IDFM:C01", &pair[..1]), Unmatched::SingleCall);
         assert_eq!(why("IDFM:C01", &[call("x", "10:05"), call("y", "10:10")]), Unmatched::UnknownStops);
         assert_eq!(why("IDFM:C01", &[call("IDFM:102", "03:00"), call("IDFM:103", "03:05")]), Unmatched::Times);
+    }
+
+    #[test]
+    fn another_quay_of_the_destination_station_still_matches() {
+        let gtfs = fixture::line();
+        let calls = [call("IDFM:105", "11:00"), call("IDFM:103", "11:10")];
+        let found = gtfs.find_trip(&Query {
+            route_id: "IDFM:C01",
+            calls: &calls,
+            arrival: false,
+            // The trip ends at IDFM:101, in the same station
+            destination: Some("IDFM:111"),
+            headsign: None,
+            direction_id: None,
+            excluded: &HashSet::new(),
+        });
+        assert_eq!(found.as_deref(), Some("IDFM:OP:2001"));
     }
 }

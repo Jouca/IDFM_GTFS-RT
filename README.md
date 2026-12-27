@@ -132,6 +132,8 @@ An optional container runs the [MobilityData GTFS-RT validator](https://github.c
 
 ## 🧾 Conventions of the TripUpdate feed
 
+- Times of scheduled trips carry their `delay`, in seconds, next to the absolute time.
+- Trips affected by a disruption are listed until 15 minutes after their last scheduled stop.
 - Trips matching no scheduled trip are published with `schedule_relationship = NEW`.
 - `uncertainty`, in seconds: 0 seen at the stop, 60 predicted by the operator, 180 delay applied from another stop, 300 last known delay, 600 timetable only. SIRI gives no error margin: these are the producer's convention.
 

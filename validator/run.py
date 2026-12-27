@@ -29,8 +29,10 @@ def reduce_gtfs(source, target):
 
 
 def is_new_trip(rule, occurrence):
-    """This validator predates NEW: it takes our unmatched trips (EJ-…) for scheduled ones that do not exist."""
-    return rule['errorId'] == 'E003' and occurrence['prefix'].startswith('trip_id EJ-')
+    """This validator predates NEW: on our unmatched trips (EJ-…) it sees no relationship at all, so it
+    reports it missing (W009) and looks for them in the GTFS (E003)."""
+    prefix = occurrence['prefix']
+    return rule['errorId'] in ('E003', 'W009') and prefix.startswith('trip_id EJ-') and 'stop_sequence' not in prefix
 
 
 def report(path, ignored):

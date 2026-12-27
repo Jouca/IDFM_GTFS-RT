@@ -22,8 +22,8 @@ use crate::gtfs::finder::{EstimatedCall, Query, TripFit, TripMeta};
 use crate::gtfs::Gtfs;
 use crate::monitor;
 use crate::pb::trip_update::stop_time_update::StopTimeProperties;
-use crate::pb::trip_update::StopTimeUpdate;
-use crate::pb::{feed_header, FeedEntity, FeedHeader, FeedMessage, TripDescriptor, VehicleDescriptor};
+use crate::pb::trip_update::{stop_time_update, StopTimeUpdate};
+use crate::pb::{feed_header, FeedEntity, FeedHeader, FeedMessage, TripDescriptor, TripUpdate, VehicleDescriptor};
 use crate::util::{day_start, is_digits, paris, parse_instant, service_day_start, split_colon, yyyymmdd};
 
 use entity::{
@@ -365,6 +365,10 @@ fn clear_invalid_stop_times(updates: &mut Vec<StopTimeUpdate>) {
 
 /// Publishes a vehicle that matches no GTFS trip as a NEW trip.
 fn added_entity(gtfs: &Gtfs, p: &Prepared, now: i64) -> Option<FeedEntity> {
+    // Nobody can place a trip of a line the timetable does not have
+    if !gtfs.has_route(&p.line_id) {
+        return None;
+    }
     let id = format!("EJ-{}", p.vehicle_id);
     let mut updates: Vec<StopTimeUpdate> = Vec::new();
     for call in &p.calls {
@@ -381,7 +385,11 @@ fn added_entity(gtfs: &Gtfs, p: &Prepared, now: i64) -> Option<FeedEntity> {
             update.arrival = predicted(call, siri::EXPECTED_ARRIVAL, siri::AIMED_ARRIVAL, None).and_then(|(t, u)| event(t, u));
             update.departure = predicted(call, siri::EXPECTED_DEPARTURE, siri::AIMED_DEPARTURE, None).and_then(|(t, u)| event(t, u));
         }
-        updates.push(update);
+        // Some producers give a stop twice in a row: one stay, until the later departure
+        match updates.last_mut().filter(|previous| previous.stop_id.as_deref() == Some(stop_id.as_str())) {
+            Some(previous) => previous.departure = update.departure.or(previous.departure),
+            None => updates.push(update),
+        }
     }
     // An added trip takes its service date from its first predicted stop; without any, there is no trip
     let first = updates
@@ -401,8 +409,15 @@ fn added_entity(gtfs: &Gtfs, p: &Prepared, now: i64) -> Option<FeedEntity> {
     let mut entity = trip_entity(&id, descriptor);
     let update = update_mut(&mut entity);
     update.vehicle = Some(vehicle(p.vehicle_id));
+    update.timestamp = recorded_at(p.journey);
     update.stop_time_update = updates;
     Some(entity)
+}
+
+/// When the operator measured what it says of a journey.
+fn recorded_at(journey: &Node) -> Option<u64> {
+    let time = parse_instant(siri::text(journey, "RecordedAtTime")?)?;
+    u64::try_from(time).ok()
 }
 
 fn vehicle(id: &str) -> VehicleDescriptor {
@@ -445,6 +460,64 @@ fn recorded_updates(gtfs: &Gtfs, journey: &Node, trip_id: &str) -> Vec<StopTimeU
         }
     }
     result
+}
+
+/// Times must strictly increase from one stop to the next, which a timetable rounded to the minute
+/// does not guarantee. Earlier stops give way, a second each, so that upcoming predictions stay put.
+fn separate_equal_times(updates: &mut [StopTimeUpdate]) {
+    let mut ceiling = i64::MAX;
+    for update in updates.iter_mut().rev() {
+        let mut limit = ceiling;
+        let mut first = None;
+        // The departure first: the arrival at the same stop may equal it
+        for event in [&mut update.departure, &mut update.arrival].into_iter().flatten() {
+            if let Some(time) = event.time {
+                limit = limit.min(time);
+                event.time = Some(limit);
+                first = Some(limit);
+            }
+        }
+        if let Some(first) = first {
+            ceiling = first - 1;
+        }
+    }
+}
+
+/// Gives each time of a scheduled trip its gap to the timetable.
+fn add_delays(gtfs: &Gtfs, update: &mut TripUpdate, now: i64) {
+    if update.trip.schedule_relationship() != TripRelationship::Scheduled || update.trip.start_date().is_empty() {
+        return;
+    }
+    let day = service_day_start(update.trip.start_date(), now);
+    let rows: HashMap<u32, _> = gtfs.stop_rows(update.trip.trip_id()).into_iter().map(|r| (r.sequence, r)).collect();
+    for stop in &mut update.stop_time_update {
+        let Some(row) = rows.get(&stop.stop_sequence()).filter(|r| r.stop_id == stop.stop_id()) else {
+            continue;
+        };
+        for (event, scheduled) in [(&mut stop.arrival, row.arrival), (&mut stop.departure, row.departure)] {
+            if let (Some(event), Some(scheduled)) = (event, scheduled) {
+                event.delay = event.time.and_then(|time| i32::try_from(time - day - scheduled).ok());
+            }
+        }
+    }
+}
+
+/// States what the specification expects on every trip and stop: relationships, the time of the
+/// information (never after the header's) and increasing stop times.
+fn complete(gtfs: &Gtfs, entities: &mut [FeedEntity], now: i64) {
+    for update in entities.iter_mut().filter_map(|e| e.trip_update.as_mut()) {
+        if update.trip.schedule_relationship.is_none() {
+            update.trip.set_schedule_relationship(TripRelationship::Scheduled);
+        }
+        update.timestamp = Some(update.timestamp.unwrap_or(now as u64).min(now as u64));
+        for stop in &mut update.stop_time_update {
+            if stop.schedule_relationship.is_none() {
+                stop.set_schedule_relationship(stop_time_update::ScheduleRelationship::Scheduled);
+            }
+        }
+        separate_equal_times(&mut update.stop_time_update);
+        add_delays(gtfs, update, now);
+    }
 }
 
 /// Entity ids must be unique: when a trip appears for two service dates, the latest keeps the
@@ -694,6 +767,7 @@ impl Generator {
 
         closures::apply(gtfs, &mut entities, closures, now);
         make_entity_ids_unique(&mut entities);
+        complete(gtfs, &mut entities, now);
 
         let beta = FeedMessage {
             header: header(now),
@@ -967,6 +1041,7 @@ impl Generator {
         let mut entity = trip_entity(trip_id, descriptor);
         let update = update_mut(&mut entity);
         update.vehicle = Some(vehicle(p.vehicle_id));
+        update.timestamp = recorded_at(p.journey);
         update.stop_time_update = updates;
         Some(entity)
     }
@@ -997,6 +1072,7 @@ impl Generator {
             let mut entity = trip_entity(trip_id, descriptor);
             let update = update_mut(&mut entity);
             update.vehicle = Some(vehicle(&trip.vehicle_id));
+            update.timestamp = u64::try_from(trip.last_update).ok();
             update.stop_time_update = updates;
             entities.push(entity);
             count += 1;

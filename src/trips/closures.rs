@@ -219,7 +219,10 @@ impl<'a> Feed<'a> {
     }
 }
 
-/// Applies the closures to every trip of the affected routes scheduled today.
+/// How long after its last stop a trip can still be of interest.
+const FINISHED_AFTER: i64 = 15 * 60;
+
+/// Applies the closures to every trip of the affected routes scheduled today and not over yet.
 pub fn apply(gtfs: &Gtfs, entities: &mut Vec<FeedEntity>, closures: &[StopClosure], now: i64) {
     if closures.is_empty() {
         tracing::info!("[Trips] Disruption stop closures: none active.");
@@ -237,10 +240,16 @@ pub fn apply(gtfs: &Gtfs, entities: &mut Vec<FeedEntity>, closures: &[StopClosur
             if rows.is_empty() {
                 continue;
             }
+            let day_start = service_day_start(&meta.start_date, now);
+            let end = rows.iter().filter_map(|r| r.departure.max(r.arrival)).max();
+            // A finished trip is only worth amending when something still reports it
+            if feed.get(&meta.trip_id).is_none() && end.is_some_and(|end| day_start + end + FINISHED_AFTER < now) {
+                continue;
+            }
             let trip = TripSchedule {
                 meta: &meta,
                 rows: &rows,
-                day_start: service_day_start(&meta.start_date, now),
+                day_start,
             };
             for closure in closures {
                 if closure.entire_route {
@@ -368,5 +377,25 @@ mod tests {
         assert!(update.stop_time_update.is_empty());
         let outside = [Window { start: 0, end: 1 }];
         assert!(run(vec![], |_, f, t| f.cancel_if_overlapping(t, &outside)).is_empty());
+    }
+
+    #[test]
+    fn finished_trips_are_not_listed_for_a_closed_stop() {
+        let gtfs = fixture::line();
+        let closure = StopClosure {
+            disruption_id: "d".into(),
+            route_id: "IDFM:C01".into(),
+            stop_ids: vec!["IDFM:103".into()],
+            sections: Vec::new(),
+            windows: all_day(),
+            entire_route: false,
+            no_through_traffic: false,
+        };
+        let mut entities = Vec::new();
+        // IDFM:OP:1001 ended at 10:20
+        apply(&gtfs, &mut entities, &[closure], now() + 50 * 60);
+        let mut listed: Vec<&str> = entities.iter().map(|e| e.id.as_str()).collect();
+        listed.sort_unstable();
+        assert_eq!(listed, ["IDFM:OP:1002", "IDFM:OP:2001"]);
     }
 }

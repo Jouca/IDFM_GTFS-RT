@@ -164,6 +164,47 @@ fn the_feed_survives_a_protobuf_round_trip() {
 }
 
 #[test]
+fn a_scheduled_trip_gives_its_delay_and_a_new_one_none() {
+    let gtfs = fixture::line();
+    let feeds = Generator::new(180).build(&gtfs, &payload(vec![on_time_journey()]), &[], at("10:00"));
+    let first = &updates(&feeds.main.entity[0])[0];
+    assert_eq!(first.arrival.unwrap().delay(), 120);
+    let extra = journey("OP:VehicleJourney::x:LOC", vec![call(102, "15:00", "15:02"), call(103, "15:05", "15:07")]);
+    let feeds = Generator::new(180).build(&gtfs, &payload(vec![extra]), &[], at("14:50"));
+    assert_eq!(updates(&feeds.main.entity[0])[0].arrival.unwrap().delay, None);
+}
+
+#[test]
+fn an_added_trip_has_a_known_line_and_no_stop_twice_in_a_row() {
+    let gtfs = fixture::line();
+    let calls = || vec![call(102, "15:00", "15:00"), call(102, "15:01", "15:01"), call(103, "15:05", "15:05")];
+    let repeated = journey("OP:VehicleJourney::x:LOC", calls());
+    let mut elsewhere = journey("OP:VehicleJourney::y:LOC", calls());
+    elsewhere["LineRef"] = json!({"value": "STIF:Line::C99:"});
+    let feeds = Generator::new(180).build(&gtfs, &payload(vec![repeated, elsewhere]), &[], at("14:50"));
+    assert_eq!(feeds.main.entity.len(), 1);
+    let updates = updates(&feeds.main.entity[0]);
+    assert_eq!(updates.len(), 2);
+    assert_eq!((arrival_time(&updates[0]), departure_time(&updates[0])), (Some(at("15:00")), Some(at("15:01"))));
+}
+
+#[test]
+fn every_trip_and_stop_is_complete_and_times_increase() {
+    let gtfs = fixture::line();
+    let mut extra = journey("OP:VehicleJourney::x:LOC", vec![call(102, "15:00", "15:00"), call(103, "15:00", "15:00")]);
+    extra["RecordedAtTime"] = json!(iso("14:49"));
+    let feeds = Generator::new(180).build(&gtfs, &payload(vec![extra]), &[], at("14:50"));
+    let update = feeds.main.entity[0].trip_update.as_ref().unwrap();
+    assert_eq!(update.timestamp(), at("14:49") as u64);
+    assert!(update.trip.schedule_relationship.is_some());
+    assert!(update.stop_time_update.iter().all(|u| u.schedule_relationship.is_some()));
+    // The earlier of two stops at the same minute gives way
+    let times: Vec<_> = update.stop_time_update.iter().map(|u| (arrival_time(u), departure_time(u))).collect();
+    let (first, second) = (Some(at("15:00") - 1), Some(at("15:00")));
+    assert_eq!(times, [(first, first), (second, second)]);
+}
+
+#[test]
 fn stop_times_going_backwards_are_removed() {
     let update = |sequence, time| {
         let mut u = stop_update(sequence, "S");

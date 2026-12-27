@@ -379,6 +379,20 @@ impl Gtfs {
     }
 
     /// GTFS `route_type`, bus when the route is unknown.
+    /// The `parent_station` of a stop, else the stop itself.
+    pub(crate) fn station_of(&self, stop: u32) -> &str {
+        let stop = &self.stops[stop as usize];
+        if stop.parent.is_empty() {
+            &stop.id
+        } else {
+            &stop.parent
+        }
+    }
+
+    pub fn has_route(&self, route_id: &str) -> bool {
+        self.route_types.contains_key(route_id)
+    }
+
     pub fn route_type(&self, route_id: &str) -> i32 {
         self.route_types.get(route_id).copied().unwrap_or(3)
     }
