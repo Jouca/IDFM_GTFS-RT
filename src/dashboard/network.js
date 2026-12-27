@@ -131,8 +131,12 @@ function linePlan(d, line) {
   // A column where lines change lane is made wider, for the curve to stay gentle
   const widths = Array(Math.max(...nodes.map(n => n.column))).fill(COL);
   // Before a branch goes up, the line stays straight long enough to leave the name of the station clear
-  const lead = (i, j) => nodes[j].lane < nodes[i].lane
-    ? Math.max(10, reach(i) * .8 - (curvesEarly(i, j) ? 0 : (nodes[j].column - nodes[i].column - 1) * COL)) : 10;
+  // and before one comes down, it passes the names rising from the line it joins
+  const lead = (i, j) => {
+    if (nodes[j].lane < nodes[i].lane) return Math.max(10, reach(i) * .8 - (curvesEarly(i, j) ? 0 : (nodes[j].column - nodes[i].column - 1) * COL));
+    const gap = curvesEarly(i, j) ? nodes[i].column : nodes[j].column - 1;
+    return Math.max(10, ...nodes.map((n, k) => n.lane === nodes[j].lane && n.column <= gap ? reach(k) - 4 - (gap - n.column) * COL : 0));
+  };
   // All the branches of one fork leave the line at the same place
   const bends = edges.filter(([i, j]) => y(nodes[i]) !== y(nodes[j])).map(([i, j]) => ({i, j, gap: curvesEarly(i, j) ? nodes[i].column : nodes[j].column - 1}));
   const leads = new Map();

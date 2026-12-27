@@ -551,6 +551,12 @@ fn diagram(catalog: &Catalog, route: u32, patterns: Patterns, live: &[&LiveTrip]
     let mut node_of: HashMap<u32, usize> = HashMap::new();
     let mut paths: Vec<Vec<usize>> = Vec::new();
     let mut reversed: Vec<bool> = Vec::new();
+    // Read from west to east, or from north to south for a line that runs that way
+    let tall = runs_north_south(catalog, patterns.iter().flat_map(|p| p.1.iter().copied()));
+    let along = |stop: u32| {
+        let stop = &catalog.stops[stop as usize];
+        if tall { -stop.lat } else { stop.lon }
+    };
     for (_, pattern, _) in &patterns {
         let mut met: HashMap<String, usize> = HashMap::new();
         let mut path: Vec<usize> = pattern
@@ -574,7 +580,13 @@ fn diagram(catalog: &Catalog, route: u32, patterns: Patterns, live: &[&LiveTrip]
         let trunk: HashMap<usize, usize> =
             paths.first().into_iter().flatten().enumerate().map(|(i, &n)| (n, i)).collect();
         let places: Vec<usize> = path.iter().filter_map(|n| trunk.get(n).copied()).collect();
-        let back = places.windows(2).filter(|w| w[1] < w[0]).count() * 2 > places.len().saturating_sub(1);
+        let back = if places.len() < 2 {
+            // Nothing in common with the trunk to go by: the map tells
+            let ends = path.first().zip(path.last());
+            ends.is_some_and(|(&a, &b)| along(members[b][0]) < along(members[a][0]))
+        } else {
+            places.windows(2).filter(|w| w[1] < w[0]).count() * 2 > places.len() - 1
+        };
         if back {
             path.reverse();
         }
@@ -582,7 +594,15 @@ fn diagram(catalog: &Catalog, route: u32, patterns: Patterns, live: &[&LiveTrip]
         paths.push(path);
     }
     merge_termini(catalog, &mut paths, &reversed, &mut members, &mut node_of);
-    let plan = layout(&paths, members.len());
+    // Turned a quarter, a north to south line has the east at the top
+    let south: Vec<f64> = members
+        .iter()
+        .map(|stops| {
+            let stop = &catalog.stops[stops[0] as usize];
+            if tall { -stop.lon } else { -stop.lat }
+        })
+        .collect();
+    let plan = layout(&paths, members.len(), &south);
 
     let two_ways = reversed.contains(&true) && reversed.contains(&false);
     let nodes: Vec<Value> = members
@@ -643,6 +663,18 @@ fn diagram(catalog: &Catalog, route: u32, patterns: Patterns, live: &[&LiveTrip]
         })
         .collect();
     json!({ "nodes": nodes, "edges": plan.edges, "vehicles": vehicles })
+}
+
+/// Whether the stops of a line spread more from north to south than from west to east.
+fn runs_north_south(catalog: &Catalog, stops: impl Iterator<Item = u32>) -> bool {
+    let (mut south, mut north, mut west, mut east) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+    for stop in stops {
+        let stop = &catalog.stops[stop as usize];
+        (south, north) = (south.min(stop.lat), north.max(stop.lat));
+        (west, east) = (west.min(stop.lon), east.max(stop.lon));
+    }
+    // A degree of longitude is shorter at this latitude
+    north - south > (east - west) * 0.66
 }
 
 /// An end of the line is often two stops a short walk apart, one to leave from and one to arrive
