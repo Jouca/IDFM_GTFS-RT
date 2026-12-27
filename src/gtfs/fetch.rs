@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 
 use super::{enrich, repair, Gtfs};
 use crate::config::Config;
+use crate::monitor;
 use crate::util::{http_get, write_atomically, Result};
 
 /// Bumped whenever the repair or enrichment changes, so that an unchanged source is rebuilt.
@@ -83,9 +84,9 @@ fn download(url: &str, target: &Path) -> Result<()> {
 }
 
 fn build_enriched(config: &Config, source: &Path, enriched: &Path) -> Result<()> {
-    let netex = enrich::fetch_netex(config)?;
+    let netex = monitor::upstream("netex", || enrich::fetch_netex(config))?;
     tracing::info!("Fetched {} quays from NeTEx", netex.quay_count());
-    let elevators = enrich::fetch_elevators(config).unwrap_or_else(|e| {
+    let elevators = monitor::upstream("elevators", || enrich::fetch_elevators(config)).unwrap_or_else(|e| {
         tracing::warn!("Elevator data unavailable, no pathways added: {e}");
         Vec::new()
     });
@@ -97,7 +98,7 @@ pub fn refresh(config: &Config, dir: &DataDir, loaded: bool) -> Result<Option<Gt
     fs::create_dir_all(&dir.0)?;
     let source = dir.source();
     let enriched = dir.enriched();
-    if let Err(error) = download(&config.gtfs_url, &source) {
+    if let Err(error) = monitor::upstream("gtfs", || download(&config.gtfs_url, &source)) {
         tracing::error!("GTFS download failed: {error}");
         if loaded && enriched.exists() {
             return Ok(None);

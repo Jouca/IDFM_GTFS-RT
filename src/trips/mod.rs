@@ -20,6 +20,7 @@ use crate::json::Node;
 use crate::alerts::StopClosure;
 use crate::gtfs::finder::{EstimatedCall, Query, TripFit, TripMeta};
 use crate::gtfs::Gtfs;
+use crate::monitor;
 use crate::pb::trip_update::stop_time_update::StopTimeProperties;
 use crate::pb::trip_update::StopTimeUpdate;
 use crate::pb::{feed_header, FeedEntity, FeedHeader, FeedMessage, TripDescriptor, VehicleDescriptor};
@@ -631,7 +632,9 @@ impl Generator {
             .enumerate()
             .filter_map(|(index, journey)| self.match_journey(gtfs, journey, index, now))
             .collect();
+        let claimed = matched.len();
         let matched = self.resolve_claims(gtfs, matched);
+        monitor::set_quality(self.quality(&matched, claimed, duplicates, now));
 
         let implausible = AtomicUsize::new(0);
         let built: Vec<(FeedEntity, &Matched)> = matched
@@ -693,6 +696,39 @@ impl Generator {
         }
         self.add_platforms(gtfs, &mut main, payload);
         Feeds { main, beta, debug }
+    }
+
+    /// What could not be published as SIRI gave it.
+    fn quality(&self, matched: &[Matched], claimed: usize, duplicates: usize, now: i64) -> monitor::Quality {
+        const LISTED: usize = 2000;
+        let issue = |p: &Prepared, delay: Option<i64>| monitor::Issue {
+            line: p.line_id.clone(),
+            vehicle: p.vehicle_id.to_owned(),
+            destination: p.destination.clone(),
+            delay_minutes: delay.map(|d| d / 60),
+        };
+        monitor::Quality {
+            at: now,
+            journeys: claimed,
+            duplicates,
+            dropped: claimed - matched.len(),
+            unmatched_total: matched.iter().filter(|m| m.trip_id.is_none()).count(),
+            unmatched: matched
+                .iter()
+                .filter(|m| m.trip_id.is_none())
+                .take(LISTED)
+                .map(|m| issue(&m.prepared, None))
+                .collect(),
+            implausible: matched
+                .iter()
+                .filter(|m| m.trip_id.is_some())
+                .filter_map(|m| {
+                    let delay = siri::anchor_delay(&m.prepared.calls)?;
+                    (delay.abs() > self.max_delay_seconds).then(|| issue(&m.prepared, Some(delay)))
+                })
+                .take(LISTED)
+                .collect(),
+        }
     }
 
     /// Matches one journey. No trip state is written: the attribution can still change.

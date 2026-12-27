@@ -1,0 +1,659 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dashboard GTFS-RT</title>
+<link rel="stylesheet" href="/dashboard/leaflet.css">
+<style>
+:root{color-scheme:light dark;--page:#f9f9f9;--card:#fff;--ink:#191919;--muted:#666;--line:#e7e7e7;--axis:#c2c2c2;--s1:#257de0;--s2:#f47230;--s3:#00b894;--good:#0aac23;--warn:#fbb315;--bad:#dc3c3d;--hover:#f0f0f0}
+@media(prefers-color-scheme:dark){:root{--page:#0b0b0b;--card:#191919;--ink:#efefef;--muted:#9c9c9c;--line:#303030;--axis:#474747;--s1:#338ced;--s2:#e76624;--s3:#00a888;--hover:#242424}}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--page);color:var(--ink);padding:20px 20px 20px 220px;font-size:14px;max-width:1700px;margin:auto}
+header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin-bottom:14px}
+h1{font-size:1.3rem}
+h2{font-size:.95rem;margin-bottom:10px}
+.muted{color:var(--muted);font-size:.8rem}
+button{font:inherit;font-size:.8rem;background:var(--card);border:1px solid var(--line);color:var(--ink);padding:5px 11px;border-radius:6px;cursor:pointer}
+button:hover{background:var(--hover)}
+button[aria-selected=true]{border-color:var(--s1);box-shadow:inset 0 -2px var(--s1)}
+aside{position:fixed;top:0;bottom:0;left:0;width:200px;display:flex;flex-direction:column;justify-content:space-between;gap:12px;padding:20px 10px;background:var(--card);border-right:1px solid var(--line);overflow-y:auto;z-index:5}
+nav{display:flex;flex-direction:column;gap:2px}
+nav h3{font-size:.68rem;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);font-weight:600;padding:14px 10px 4px}
+aside button{border:0;background:none;width:100%;text-align:left;font-size:.88rem;padding:7px 10px}
+#adminLink{font-size:.88rem;padding:7px 10px;text-decoration:none;white-space:nowrap}
+aside button[aria-selected=true]{background:var(--hover);box-shadow:inset 3px 0 var(--s1);font-weight:600}
+.seg{display:inline-flex;flex-wrap:wrap;gap:0;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:2px}
+.seg button{border:0;background:none;padding:5px 12px}
+.seg button[aria-selected=true]{background:var(--hover);box-shadow:none;font-weight:600}
+button.line.picto{background:none;padding:0;min-width:0;line-height:0;vertical-align:middle}
+.picto img{height:22px;max-width:56px}
+.picto.tram img{background:#fff;border-radius:4px;padding:1px 2px}
+.pin-picto{transform:translate(-50%,-50%);height:18px;width:auto;max-width:none!important;background:#fff;border-radius:5px;padding:1px;box-shadow:0 1px 3px rgba(0,0,0,.6)}
+@media(max-width:800px){body{padding:14px}aside{position:static;width:auto;flex-direction:row;align-items:center;padding:4px;border:1px solid var(--line);border-radius:8px;margin-bottom:12px;overflow-x:auto}
+nav{flex-direction:row}nav h3{display:none}aside button{white-space:nowrap;width:auto}aside button[aria-selected=true]{box-shadow:inset 0 -2px var(--s1)}}
+.row{display:flex;gap:8px;align-items:center}
+.grid{display:grid;gap:12px;margin-bottom:12px;grid-template-columns:repeat(auto-fit,minmax(min(420px,100%),1fr))}
+.tiles{grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px;min-width:0}
+.label{color:var(--muted);font-size:.75rem}
+.value{font-size:1.55rem;font-weight:600;margin:2px 0}
+.state{font-weight:600;white-space:nowrap}
+.state::before{margin-right:5px}
+.good::before{content:"●";color:var(--good)}
+.warn::before{content:"▲";color:var(--warn)}
+.bad::before{content:"■";color:var(--bad)}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:.8rem;font-variant-numeric:tabular-nums}
+th{color:var(--muted);text-align:left;font-weight:500;padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+td.num,th.num{text-align:right}
+.mono{font-family:ui-monospace,monospace;word-break:break-all}
+.clip{display:block;max-width:240px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+tr.req{cursor:pointer}
+tr.req:hover td{background:var(--hover)}
+.detail{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:8px;padding:6px 0}
+.bar{display:grid;grid-template-columns:minmax(0,1fr) minmax(60px,1fr) 6ch;gap:8px;align-items:center;margin-bottom:6px;font-size:.78rem}
+.bar span:first-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bar b{text-align:right;font-variant-numeric:tabular-nums}
+.bar i{display:block;height:6px;border-radius:0 4px 4px 0;background:var(--s1)}
+.legend{display:flex;gap:14px;font-size:.78rem;color:var(--muted);margin-bottom:6px}
+.legend b{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px}
+svg{display:block;width:100%;height:170px;overflow:visible}
+svg text{fill:var(--muted);font-size:11px}
+details{margin-top:8px}
+summary{cursor:pointer;color:var(--muted);font-size:.75rem}
+details .scroll{max-height:220px;overflow:auto}
+input,select{font:inherit;font-size:.8rem;padding:5px 9px;border-radius:6px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
+.filters{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
+#tip{position:fixed;pointer-events:none;background:var(--card);border:1px solid var(--axis);border-radius:6px;padding:6px 9px;font-size:.78rem;display:none;z-index:9;white-space:nowrap}
+.live{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--good);margin-right:6px;animation:pulse 1.6s ease-out infinite}
+.off .live{background:var(--bad);animation:none}
+.paused .live{background:var(--axis);animation:none}
+@keyframes pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--good) 70%,transparent)}100%{box-shadow:0 0 0 8px transparent}}
+.flash{animation:flash 1.4s ease-out}
+@keyframes flash{0%{background:color-mix(in srgb,var(--s1) 35%,transparent)}100%{background:transparent}}
+@media(prefers-reduced-motion:reduce){.live,.flash{animation:none}}
+button.line{font-weight:700;border:0;min-width:2.6em;padding:2px 7px;border-radius:4px}
+button.line:hover{filter:brightness(1.15)}
+button.link{background:none;border:0;padding:0;font:inherit;color:var(--s1);text-align:left}
+button.link:hover{background:none;text-decoration:underline}
+.gap{margin-bottom:12px}
+.row{flex-wrap:wrap}
+.tall{max-height:520px;overflow:auto}
+.pre{white-space:pre-wrap;margin:6px 0 10px}
+.planwrap{background:#fff;border-radius:12px;padding:14px 16px;margin-top:10px;color:#14326e}
+.planwrap>.line,.planwrap>img{transform:scale(1.5);transform-origin:left top;margin-bottom:12px}
+svg.plan{display:block;margin:0 auto}
+svg.plan .stn{cursor:pointer}
+svg.plan circle.halt{fill:#fff}
+svg.plan circle.hub{fill:#fff;stroke:#111;stroke-width:2.5}
+svg.plan .way{fill:#14326e}
+svg.plan .tie{stroke:#8a97b5;stroke-width:1.5;stroke-dasharray:2 2}
+svg.plan text.name{fill:#14326e;font-size:12px;font-weight:600}
+svg.plan text.name.big{font-weight:800}
+svg.plan .stn:hover text.name{fill:#d6007f}
+svg.plan text.chg{font-size:9px;font-weight:700;text-anchor:middle}
+svg.plan .veh-mark{cursor:pointer}
+svg.plan .veh-mark path{stroke:#fff;stroke-width:1.8;filter:drop-shadow(0 1px 2px #0008)}
+.dots i{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--c);margin:0 4px 0 10px}
+dialog{margin:auto;width:min(900px,95vw);max-height:90vh;background:var(--card);color:var(--ink);border:1px solid var(--axis);border-radius:10px;padding:16px}
+dialog::backdrop{background:rgba(0,0,0,.55)}
+#tripDialog[open]{display:flex;flex-direction:column}
+#tripDialog>form,#tripBody>:not(.tall){flex:none}
+#tripBody{display:flex;flex-direction:column;min-height:0}
+#tripBody>.tall{flex:0 1 auto;min-height:180px;max-height:none}
+#map{height:max(420px,calc(100vh - 230px));border-radius:8px;z-index:0}
+.maptools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
+.finder{position:relative;flex:1;min-width:220px;max-width:420px}
+.finder input{width:100%;font-size:.9rem;padding:8px 12px;border-radius:8px}
+.suggest{position:absolute;top:calc(100% + 4px);left:0;right:0;min-width:min(380px,85vw);max-height:60vh;overflow:auto;background:var(--card);border:1px solid var(--axis);border-radius:8px;z-index:30;padding:4px;box-shadow:0 8px 24px rgba(0,0,0,.35)}
+.suggest button{display:flex;align-items:center;gap:8px;width:100%;text-align:left;border:0;background:none;padding:7px 8px}
+.suggest button:hover{background:var(--hover)}
+.suggest button>span:nth-child(2){flex:1;min-width:0}
+.suggest small{color:var(--muted)}
+.suggest p{padding:6px 8px}
+.sug-picto{height:18px;max-width:44px;background:#fff;border-radius:4px;padding:1px}
+.sug-line{display:inline-block;min-width:28px;text-align:center;font-weight:700;font-size:.72rem;border-radius:5px;padding:2px 5px}
+.sug-stop{color:var(--s1);min-width:28px;text-align:center}
+.seg button[aria-pressed=true]{background:var(--s1);color:#fff}
+.layers{position:relative;margin-left:auto}
+.layers summary{cursor:pointer;list-style:none;font-size:.8rem;border:1px solid var(--line);border-radius:8px;padding:7px 12px;background:var(--card)}
+.layers>div{position:absolute;right:0;top:calc(100% + 4px);background:var(--card);border:1px solid var(--axis);border-radius:8px;padding:10px 14px;z-index:30;display:flex;flex-direction:column;gap:9px;white-space:nowrap;box-shadow:0 8px 24px rgba(0,0,0,.35)}
+.mapwrap{position:relative;background:var(--page)}
+.mapwrap:fullscreen #map{height:100vh;border-radius:0}
+.darkmap .leaflet-tile-pane{filter:invert(1) hue-rotate(180deg) brightness(.95) contrast(.88)}
+.darkmap .leaflet-container{background:#111}
+.mapbuttons{position:absolute;left:10px;top:80px;display:flex;flex-direction:column;gap:5px;z-index:10}
+.mapbuttons button{width:34px;height:34px;padding:0;font-size:1.1rem}
+.delaylegend{position:absolute;left:10px;bottom:10px;display:flex;flex-wrap:wrap;gap:10px;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:5px 10px;font-size:.72rem;z-index:10}
+.delaylegend span::before{content:"";display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--c);margin-right:4px}
+.panel{position:absolute;top:10px;right:10px;width:min(340px,calc(100% - 64px));max-height:calc(100% - 36px);overflow:auto;background:var(--card);border:1px solid var(--axis);border-radius:10px;padding:14px;z-index:20;box-shadow:0 8px 24px rgba(0,0,0,.4)}
+.panel h2{margin:0;padding-right:4px}
+.panel .row:first-of-type{padding-right:26px}
+.panel>h2{padding-right:28px}
+.panel .close{position:absolute;top:8px;right:8px;width:26px;height:26px;padding:0;font-size:1rem}
+.panel button[aria-pressed=true]{background:var(--s1);border-color:var(--s1);color:#fff}
+ol.next{list-style:none;margin-top:12px}
+ol.next li{position:relative;display:flex;gap:8px;align-items:center;padding:6px 0 6px 18px;border-left:4px solid var(--line-color);margin-left:4px}
+ol.next li::before{content:"";position:absolute;left:-7px;width:6px;height:6px;border-radius:50%;background:#fff;border:2px solid var(--line-color)}
+ol.next li>button{flex:1;text-align:left;min-width:0}
+ul.departures{list-style:none;margin-top:10px}
+ul.departures li{display:flex;gap:8px;align-items:center;padding:6px 0;border-top:1px solid var(--line)}
+ul.departures li>button.link{flex:1;text-align:left;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ul.departures span{white-space:nowrap;font-variant-numeric:tabular-nums}
+ul.departures .k-live{color:var(--good)}
+ul.departures .k-plan{color:var(--muted);font-weight:400;font-style:italic}
+.vehicle .dir{position:absolute;left:-6px;top:-6px;width:12px;height:12px;background:#fff;clip-path:polygon(50% 0,100% 90%,50% 65%,0 90%)}
+.vehicle{filter:drop-shadow(0 0 1.5px #000)}
+@media(max-width:700px){.panel{top:auto;bottom:10px;left:10px;right:10px;width:auto;max-height:55%}}
+.pin{transform:translate(-50%,-50%);display:inline-block;font:700 11px system-ui,sans-serif;padding:2px 5px;border-radius:9px;border:1.5px solid #fff;box-shadow:0 1px 3px rgba(0,0,0,.6);white-space:nowrap}
+.leaflet-tooltip .muted,.leaflet-tooltip .state{color:#333}
+.banner{border-radius:8px;padding:12px 14px;margin-bottom:10px}
+.banner h2{margin:0;font-size:1.15rem}
+.banner .row{margin-bottom:4px}
+.banner .picto img{height:30px;max-width:70px;background:#fff;border-radius:6px;padding:2px}
+.banner button.line:not(.picto){border:1.5px solid currentColor}
+.summary{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;margin-bottom:6px}
+.progress{height:6px;border-radius:3px;background:var(--line);margin-bottom:10px;overflow:hidden}
+.progress i{display:block;height:100%}
+ol.journey{list-style:none}
+ol.journey li.call{display:grid;grid-template-columns:64px 24px minmax(0,1fr) auto;gap:8px;align-items:stretch}
+.when{text-align:right;padding:7px 0;font-variant-numeric:tabular-nums}
+.when b{display:block}
+.when s{display:block;color:var(--muted);font-size:.72rem}
+.dot{position:relative}
+.dot::before{content:"";position:absolute;left:9px;top:0;bottom:0;width:6px;background:var(--line-color)}
+.dot::after{content:"";position:absolute;left:5px;top:9px;width:8px;height:8px;border-radius:50%;background:#fff;border:3px solid var(--line-color)}
+li.call:first-child .dot::before{top:12px}
+li.call:last-child .dot::before{bottom:auto;height:16px}
+li.end .dot::after{left:3px;top:7px;width:10px;height:10px;border-width:4px;border-color:var(--ink)}
+li.passed .dot::before,li.passed .dot::after{opacity:.35}
+li.passed .when,li.passed .what,li.passed .late{opacity:.5}
+li.skipped .dot::after{border-color:var(--bad);background:var(--bad)}
+li.skipped .what button{text-decoration:line-through}
+li.current .what{font-weight:700}
+.what{padding:6px 0;border-bottom:1px solid var(--line);min-width:0}
+.what .links{gap:4px;margin-top:4px}
+.what .links:empty{display:none}
+.links .picto img{height:16px}
+.links button.line{font-size:.65rem;padding:1px 4px}
+.late{padding:8px 0;text-align:right;font-size:.75rem}
+li.bus{display:flex;gap:10px;align-items:center;padding:4px 0 4px 75px;font-weight:700;background:color-mix(in srgb,var(--line-color) 22%,transparent);border-radius:6px}
+.marker{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;background:var(--line-color);color:#fff;font-size:.65rem;border:2px solid #fff;animation:pulse 1.6s ease-out infinite}
+.pill{display:inline-block;padding:2px 8px;border-radius:10px;font-size:.72rem;font-weight:700;white-space:nowrap;color:#0b0b0b}
+.pill::before{content:none}
+.pill.good{background:var(--good)}
+.pill.warn{background:var(--warn)}
+.pill.bad{background:var(--bad);color:#fff}
+.pill.early,.pill.next{background:#257de0;color:#fff}
+.tag{display:inline-block;padding:1px 6px;border-radius:4px;font-size:.7rem;border:1px solid currentColor;opacity:.8}
+.src{position:relative;display:inline-flex;align-items:center;gap:4px;font-size:.72rem;font-weight:600;white-space:nowrap;vertical-align:middle}
+.src svg{display:inline-block;width:13px;height:13px;overflow:visible;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round}
+.src.k-live{color:var(--good)}
+.src.k-guess{color:#d98a00}
+.src.k-plan{color:var(--muted)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.when b{display:flex;justify-content:flex-end;align-items:center;gap:3px}
+.when b.k-plan{color:var(--muted);font-weight:400;font-style:italic}
+.origin{background:var(--card);border-radius:10px;padding:2px 9px;line-height:1.3}
+.legend-src{gap:5px;margin-bottom:8px;font-size:.72rem;row-gap:2px}
+.legend-src .muted{margin-right:10px;font-size:.72rem}
+.cover{display:inline-flex;align-items:center;gap:6px}
+.meter{display:inline-block;width:60px;height:6px;border-radius:3px;background:var(--line);overflow:hidden}
+.meter i{display:block;height:100%;background:var(--good)}
+.leaflet-tooltip .src.k-plan{color:#666}
+.pager{display:flex;flex-wrap:wrap;gap:6px;justify-content:center;align-items:center;padding-top:12px}
+.pager button:disabled{opacity:.35;cursor:default}
+.searchbar{display:flex;gap:8px;margin-bottom:12px;max-width:720px}
+.searchbar input{flex:1;font-size:1.05rem;padding:11px 14px;border-radius:10px}
+.cards{display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr))}
+.stopcard{position:relative;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;cursor:pointer}
+.stopcard:hover{border-color:var(--s1);background:var(--hover)}
+.stopcard h3{font-size:.95rem;margin-bottom:8px;padding-right:28px}
+.stopcard .row{gap:4px}
+.star{border:0;background:none;font-size:1.1rem;line-height:1;padding:2px 5px;color:var(--muted)}
+.star.on{color:var(--warn)}
+.stopcard .star{position:absolute;top:8px;right:8px}
+.board{display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr));margin-bottom:14px}
+.dest{background:var(--card);border:1px solid var(--line);border-left:5px solid var(--line-color);border-radius:8px;padding:10px 12px}
+.dest .row{flex-wrap:nowrap;margin-bottom:8px}
+.dest .row button.link{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.waits{display:flex;gap:8px}
+.wait{flex:1;text-align:center;background:var(--page);border:0;border-radius:6px;padding:5px 2px}
+.wait b{display:block;font-size:1.25rem;font-variant-numeric:tabular-nums}
+.kinds{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));margin-bottom:12px}
+.kinds button{text-align:left;padding:12px 14px;border-radius:10px;border-top:4px solid var(--accent)}
+.kinds button b{display:block;font-size:1.6rem}
+.kinds button[aria-selected=true]{box-shadow:none;border-color:var(--accent);background:color-mix(in srgb,var(--accent) 16%,var(--card))}
+th[data-sort]{cursor:pointer;user-select:none}
+th[data-sort]:hover{color:var(--ink)}
+.count{display:flex;align-items:center;gap:8px;min-width:150px}
+.count i{display:block;height:8px;border-radius:0 4px 4px 0;background:var(--accent,var(--s1))}
+.cover-row{display:grid;grid-template-columns:110px minmax(0,1fr) 130px;gap:10px;align-items:center;margin-bottom:10px}
+.cover-row .meter{width:100%;height:12px;border-radius:6px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header>
+  <div><h1>Dashboard GTFS-RT</h1><div class="muted" id="status"><i class="live"></i><span id="updated">Chargement…</span></div></div>
+  <div class="row">
+    <label class="muted row"><input type="checkbox" id="auto" checked> Actualisation auto (5 s)</label>
+    <button id="refresh" hidden>↺ Actualiser</button>
+  </div>
+</header>
+<aside><nav id="tabs" role="tablist"></nav><form id="logout" method="post" action="/dashboard/logout" hidden><button class="muted">Se déconnecter</button></form><a id="adminLink" class="muted" href="/dashboard/admin" hidden>Administration</a></aside>
+
+<section data-tab="Vue d'ensemble">
+  <div class="grid tiles" id="overTiles"></div>
+  <div class="grid"><div class="card"><h2>Fichiers publiés</h2><div class="scroll" id="files"></div></div></div>
+  <div class="grid"><div class="card" id="cTraffic" data-admin hidden></div><div class="card" id="cTrips"></div></div>
+</section>
+
+<section data-tab="Lignes">
+  <div id="lineList">
+    <div class="filters"><div class="seg" id="modes"></div><input id="lineSearch" type="search" placeholder="Ligne, nom, opérateur…"></div>
+    <div class="card scroll" id="lineRows"></div>
+  </div>
+  <div id="lineDetail" hidden></div>
+</section>
+
+<section data-tab="Arrêts">
+  <div class="searchbar">
+    <input id="stopSearch" type="search" placeholder="Un arrêt, une gare, une ligne…" autocomplete="off">
+    <button id="nearMe">⌖ Autour de moi</button>
+  </div>
+  <div id="stopResults">
+    <div class="seg gap" id="stopModes"></div>
+    <div id="stopList"></div>
+  </div>
+  <div id="stopDetail" hidden></div>
+</section>
+
+<section data-tab="Carte">
+  <div class="maptools">
+    <div class="finder"><input id="mapFind" type="search" placeholder="Chercher une ligne ou un arrêt…" autocomplete="off"><div class="suggest" id="mapSuggest" hidden></div></div>
+    <div class="seg" id="mapModes" title="Aucun mode choisi : tous sont affichés"></div>
+    <details class="layers" id="layers"><summary>☰ Affichage</summary><div>
+      <label><input type="checkbox" id="showStops"> Arrêts</label>
+      <label><input type="checkbox" id="byDelay"> Couleur selon le retard</label>
+      <label><input type="checkbox" id="darkMap"> Fond sombre</label>
+      <label><input type="checkbox" id="showGps"> GPS des petits réseaux</label>
+    </div></details>
+  </div>
+  <div class="row gap" id="mapFilter" hidden></div>
+  <div class="mapwrap" id="mapWrap">
+    <div id="map"></div>
+    <div class="mapbuttons">
+      <button data-mapact="locate" title="Autour de moi" aria-label="Autour de moi">⌖</button>
+      <button data-mapact="home" title="Toute la région" aria-label="Toute la région">⌂</button>
+      <button data-mapact="full" title="Plein écran" aria-label="Plein écran">⛶</button>
+    </div>
+    <div class="delaylegend" id="delayLegend" hidden><span style="--c:#257de0">en avance</span><span style="--c:#0aac23">à l'heure</span><span style="--c:#fbb315">1 à 5 min</span><span style="--c:#dc3c3d">5 min et plus</span></div>
+    <div class="panel" id="mapPanel" hidden></div>
+  </div>
+  <p class="muted" id="mapInfo"></p><p class="muted" id="gpsInfo"></p>
+</section>
+
+<section data-tab="Qualité">
+  <div class="grid tiles" id="qTiles"></div>
+  <div class="grid"><div class="card"><h2>Couverture temps réel par mode</h2><div id="qCoverage"></div></div><div class="card" id="cUnmatched"></div></div>
+  <div class="kinds" id="qKinds"></div>
+  <div class="card">
+    <div class="filters row">
+      <input id="qSearch" type="search" placeholder="Ligne, opérateur, destination…" size="30">
+      <div class="seg" id="qModes"></div>
+      <button id="qExport">⤓ Exporter en CSV</button>
+    </div>
+    <p class="muted gap" id="qHelp"></p>
+    <div class="scroll" id="qTable"></div>
+  </div>
+</section>
+
+<section data-tab="Flux">
+  <div class="grid tiles" id="feedTiles"></div>
+  <div class="grid"><div class="card" id="cTrips2"></div><div class="card" id="cChanges"></div><div class="card" id="cAlerts"></div></div>
+  <div class="grid"><div class="card"><h2>Alertes par effet</h2><div id="effects"></div></div><div class="card"><h2>Alertes par cause</h2><div id="causes"></div></div></div>
+</section>
+
+<section data-tab="Trafic">
+  <div class="grid tiles" id="trafficTiles"></div>
+  <div class="grid"><div class="card" id="cTraffic2"></div></div>
+  <div class="grid" id="tops"></div>
+  <div class="card">
+    <h2>Requêtes récentes <span class="muted">(cliquer pour les détails)</span></h2>
+    <div class="filters">
+      <input id="search" type="search" placeholder="Filtrer : IP, chemin, agent…">
+      <select id="statusFilter"><option value="">Tous les statuts</option><option value="2">2xx</option><option value="3">3xx</option><option value="4">4xx</option><option value="5">5xx</option></select>
+    </div>
+    <div class="scroll"><table><thead><tr><th>Heure</th><th>IP</th><th>Pays</th><th>Requête</th><th class="num">Statut</th><th class="num">Durée</th><th>User-Agent</th></tr></thead><tbody id="requests"></tbody></table></div>
+    <div id="requestsNav"></div>
+  </div>
+</section>
+
+<section data-tab="Système">
+  <div class="grid tiles" id="systemTiles"></div>
+  <div class="grid"><div class="card" id="cMemory"></div><div class="card" id="cCpu"></div></div>
+  <div class="card" style="margin-bottom:12px"><h2>Tâches</h2><div class="scroll" id="jobs"></div></div>
+  <div class="card"><h2>Sources amont</h2><div class="scroll" id="upstream"></div><p class="muted">Compteurs depuis minuit ou depuis le démarrage. Quota PRIM : 1500 requêtes SIRI par jour.</p></div>
+</section>
+
+<section data-tab="Journal">
+  <div class="card"><h2>Avertissements et erreurs <span class="muted">(200 derniers)</span></h2><div class="scroll" id="logs"></div></div>
+</section>
+<dialog id="tripDialog"><form method="dialog" class="row gap"><button>✕ Fermer</button></form><div id="tripBody"></div></dialog>
+<div id="tip"></div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const num = v => v == null ? '—' : v.toLocaleString('fr-FR');
+const clock = t => new Date(t * 1000).toLocaleTimeString('fr-FR', {hour: '2-digit', minute: '2-digit'});
+const when = t => t ? new Date(t * 1000).toLocaleString('fr-FR') : '—';
+const moment = t => (new Date(t * 1000).toDateString() === new Date().toDateString() ? '' : 'hier ') + clock(t);
+const span = s => s < 90 ? s + ' s' : s < 5400 ? Math.round(s / 60) + ' min' : s < 172800 ? Math.round(s / 3600) + ' h' : Math.round(s / 86400) + ' j';
+const bytes = v => v == null ? '—' : v < 1048576 ? (v / 1024).toFixed(0) + ' Kio' : v < 1073741824 ? (v / 1048576).toFixed(1) + ' Mio' : (v / 1073741824).toFixed(2) + ' Gio';
+let skew = 0;
+const serverNow = () => Math.floor(Date.now() / 1000) - skew;
+const since = t => '<span data-since="' + t + '">' + span(Math.max(0, serverNow() - t)) + '</span>';
+const state = (kind, text) => '<span class="state ' + kind + '">' + esc(text) + '</span>';
+const flag = c => /^[A-Z]{2}$/.test(c || '') && c !== 'XX' ? String.fromCodePoint(...[...c].map(x => x.charCodeAt(0) + 127397)) : '';
+/* One page of a long list, and the buttons to move in it. `again` redraws the list. */
+const pages = {};
+function paged(id, rows, size, again) {
+  const state = pages[id] ||= {page: 0};
+  state.again = again;
+  const last = Math.max(0, Math.ceil(rows.length / size) - 1);
+  state.page = Math.min(state.page, last);
+  const from = state.page * size;
+  const button = (to, label, off) => '<button data-pager="' + id + '" data-to="' + to + '"' + (off ? ' disabled' : '') + '>' + label + '</button>';
+  const nav = rows.length <= size ? '' : '<div class="pager">' + button(0, '«', !state.page) + button(state.page - 1, '‹ Précédent', !state.page)
+    + '<span class="muted">' + num(from + 1) + '–' + num(Math.min(from + size, rows.length)) + ' sur ' + num(rows.length) + ' · page ' + (state.page + 1) + ' / ' + (last + 1) + '</span>'
+    + button(state.page + 1, 'Suivant ›', state.page === last) + button(last, '»', state.page === last) + '</div>';
+  return [rows.slice(from, from + size), nav];
+}
+const firstPage = id => { if (pages[id]) pages[id].page = 0; };
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-pager]');
+  if (!b) return;
+  const state = pages[b.dataset.pager];
+  state.page = +b.dataset.to;
+  state.again();
+});
+const tile = (label, value, sub) => '<div class="card"><div class="label">' + label + '</div><div class="value">' + value + '</div><div class="muted">' + (sub || '') + '</div></div>';
+const table = (head, rows, empty) => rows.length
+  ? '<table><thead><tr>' + head.map(h => '<th>' + h + '</th>').join('') + '</tr></thead><tbody>' + rows.map(r => '<tr>' + r.map(c => '<td>' + c + '</td>').join('') + '</tr>').join('') + '</tbody></table>'
+  : '<p class="muted">' + (empty || 'Rien pour le moment') + '</p>';
+
+function bars(entries) {
+  if (!entries.length) return '<p class="muted">—</p>';
+  const max = Math.max(...entries.map(e => e[1]));
+  return entries.map(([label, count]) => '<div class="bar"><span title="' + esc(label) + '">' + esc(label) + '</span><div><i style="width:' + (100 * count / max) + '%"></i></div><b>' + num(count) + '</b></div>').join('');
+}
+
+/* One axis per chart; series are [key, name, css colour]. */
+const charts = {};
+function chart(id, title, rows, series, opts = {}) {
+  charts[id] = {title, rows, series, opts};
+  const box = $(id), open = box.querySelector('details')?.open;
+  const fmt = opts.format || num;
+  if (!box.offsetParent) return;
+  let out = '<h2>' + title + '</h2>';
+  if (series.length > 1) out += '<div class="legend">' + series.map(s => '<span><b style="background:' + s[2] + '"></b>' + s[1] + '</span>').join('') + '</div>';
+  if (!rows.length) { box.innerHTML = out + '<p class="muted">Historique en cours de collecte (un point par minute).</p>'; return; }
+  const W = Math.max(260, box.clientWidth - 30), H = 170, L = 52, B = 18, T = 6;
+  const value = (r, s) => r[s[0]];
+  const peak = Math.max(opts.limit || 0, opts.floor || 0, ...rows.map(r => opts.stacked
+    ? series.reduce((a, s) => a + (value(r, s) || 0), 0)
+    : Math.max(...series.map(s => value(r, s) || 0))));
+  const max = peak || 1;
+  const step = (W - L) / rows.length;
+  const x = i => L + step * (i + .5);
+  const y = v => T + (H - T - B) * (1 - v / max);
+  let svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' + esc(title) + '">';
+  for (const v of [max, max / 2, 0]) svg += '<line x1="' + L + '" x2="' + W + '" y1="' + y(v) + '" y2="' + y(v) + '" stroke="var(--' + (v ? 'line' : 'axis') + ')"/><text x="' + (L - 6) + '" y="' + (y(v) + 4) + '" text-anchor="end">' + esc(fmt(opts.decimals ? v : Math.round(v))) + '</text>';
+  svg += '<text x="' + L + '" y="' + (H - 3) + '">' + moment(rows[0].at) + '</text><text x="' + W + '" y="' + (H - 3) + '" text-anchor="end">' + clock(rows[rows.length - 1].at) + '</text>';
+  if (opts.stacked) {
+    const width = Math.max(1, step - 2);
+    rows.forEach((r, i) => {
+      let base = 0;
+      for (const s of series) {
+        const v = value(r, s) || 0;
+        if (v) svg += '<rect x="' + (x(i) - width / 2) + '" y="' + y(base + v) + '" width="' + width + '" height="' + Math.max(1, y(base) - y(base + v) - (base ? 2 : 0)) + '" fill="' + s[2] + '"/>';
+        base += v;
+      }
+    });
+  } else {
+    for (const s of series) {
+      let d = '', pen = 'M';
+      rows.forEach((r, i) => {
+        const v = value(r, s);
+        if (v == null) pen = 'M'; else { d += pen + x(i).toFixed(1) + ' ' + y(v).toFixed(1); pen = 'L'; }
+      });
+      svg += '<path d="' + d + '" fill="none" stroke="' + s[2] + '" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>';
+      // A lone reading has no segment to show it
+      rows.forEach((r, i) => {
+        if (value(r, s) != null && (i === 0 || value(rows[i - 1], s) == null) && (i === rows.length - 1 || value(rows[i + 1], s) == null))
+          svg += '<circle cx="' + x(i) + '" cy="' + y(value(r, s)) + '" r="4" fill="' + s[2] + '"/>';
+      });
+    }
+    if (opts.limit) svg += '<text x="' + W + '" y="' + (y(opts.limit) + 12) + '" text-anchor="end">limite ' + esc(fmt(opts.limit)) + '</text>';
+  }
+  svg += '<line class="cross" y1="' + T + '" y2="' + (H - B) + '" stroke="var(--axis)" visibility="hidden"/></svg>';
+  const body = rows.slice().reverse().map(r => [clock(r.at), ...series.map(s => value(r, s) == null ? '—' : esc(fmt(value(r, s))))]);
+  box.innerHTML = out + svg + '<details' + (open ? ' open' : '') + '><summary>Voir les données</summary><div class="scroll">' + table(['Heure', ...series.map(s => s[1])], body) + '</div></details>';
+  const el = box.querySelector('svg'), cross = el.querySelector('.cross');
+  el.onpointermove = e => {
+    const frame = el.getBoundingClientRect();
+    const i = Math.floor(((e.clientX - frame.left) * W / frame.width - L) / step);
+    if (i < 0 || i >= rows.length) return el.onpointerleave();
+    cross.setAttribute('x1', x(i)); cross.setAttribute('x2', x(i)); cross.setAttribute('visibility', 'visible');
+    const tip = $('tip');
+    tip.innerHTML = '<b>' + clock(rows[i].at) + '</b><br>' + series.map(s => esc(s[1]) + ' : ' + (value(rows[i], s) == null ? '—' : esc(fmt(value(rows[i], s))))).join('<br>');
+    tip.style.display = 'block';
+    tip.style.left = Math.min(e.clientX + 12, innerWidth - tip.offsetWidth - 8) + 'px';
+    tip.style.top = (e.clientY + 12) + 'px';
+  };
+  el.onpointerleave = () => { cross.setAttribute('visibility', 'hidden'); $('tip').style.display = 'none'; };
+}
+const redraw = () => Object.entries(charts).forEach(([id, c]) => chart(id, c.title, c.rows, c.series, c.opts));
+
+const tabs = [...document.querySelectorAll('section[data-tab]')];
+/* The server's own tabs, shown to the administrator only. */
+const RESERVED = ['Trafic', 'Système', 'Journal'];
+let admin = false;
+function show(name) {
+  if (!tabs.some(t => t.dataset.tab === name) || (!admin && RESERVED.includes(name))) name = tabs[0].dataset.tab;
+  tabs.forEach(t => t.hidden = t.dataset.tab !== name);
+  $('tabs').querySelectorAll('button').forEach(b => b.setAttribute('aria-selected', b.textContent === name));
+  history.replaceState(null, '', '#' + encodeURIComponent(name));
+  redraw();
+  if (window.networkRefresh) networkRefresh();
+}
+const MENU = [['', ["Vue d'ensemble"]], ['Réseau', ['Lignes', 'Arrêts', 'Carte']], ['Données', ['Qualité', 'Flux']], ['Administration', RESERVED]];
+for (const [group, names] of MENU) {
+  if (group) $('tabs').insertAdjacentHTML('beforeend', '<h3' + (names === RESERVED ? ' data-admin hidden' : '') + '>' + group + '</h3>');
+  for (const name of names) {
+    const b = document.createElement('button');
+    b.role = 'tab'; b.textContent = name; b.onclick = () => show(name);
+    if (RESERVED.includes(name)) { b.dataset.admin = ''; b.hidden = true; }
+    $('tabs').append(b);
+  }
+}
+
+/* The address may ask for a reserved tab before the server has said who is looking. */
+const wanted = decodeURIComponent(location.hash.slice(1));
+let entered = false;
+function setAdmin(value) {
+  const first = !entered;
+  entered = true;
+  $('logout').hidden = !value;
+  $('adminLink').hidden = value;
+  if (value === admin) return;
+  admin = value;
+  document.querySelectorAll('[data-admin]').forEach(e => e.hidden = !value);
+  const current = tabs.find(t => !t.hidden).dataset.tab;
+  show(first && value && RESERVED.includes(wanted) ? wanted : current);
+}
+
+let data = null, open = null;
+function renderRequests() {
+  if (!data) return;
+  const needle = $('search').value.toLowerCase(), family = $('statusFilter').value;
+  const rows = data.traffic.recent.filter(r => (!family || String(r.status)[0] === family)
+    && (!needle || [r.ip, r.path, r.query, r.agent, r.referer, r.country].join(' ').toLowerCase().includes(needle)));
+  const [shown, nav] = paged('requests', rows, 25, renderRequests);
+  $('requestsNav').innerHTML = nav;
+  $('requests').innerHTML = shown.map(r => {
+    const id = [r.at, r.ip, r.path, r.millis].join('|');
+    const fields = [['Date', when(r.at)], ['IP', r.ip], ['Requête', r.method + ' ' + r.path + (r.query ? '?' + r.query : '')], ['Statut', r.status], ['Durée', r.millis + ' ms'], ['User-Agent', r.agent], ['Referer', r.referer], ['Origin', r.origin], ['Accept', r.accept], ['X-Forwarded-For', r.forwarded_for], ['Pays', r.country], ['X-Request-ID', r.request_id]];
+    return '<tr class="req" data-id="' + esc(id) + '"><td>' + clock(r.at) + '</td><td class="mono">' + esc(r.ip) + '</td><td title="' + esc(r.country) + '">' + flag(r.country) + '</td><td class="mono">' + esc(r.method + ' ' + r.path) + '</td><td class="num">' + state(r.status >= 500 ? 'bad' : r.status >= 400 ? 'warn' : 'good', r.status) + '</td><td class="num">' + num(r.millis) + ' ms</td><td><span class="clip" title="' + esc(r.agent) + '">' + esc(r.agent) + '</span></td></tr>'
+      + (open === id ? '<tr><td colspan="7"><div class="detail">' + fields.map(([k, v]) => '<div><div class="label">' + k + '</div><div class="mono">' + esc(v ?? '—') + '</div></div>').join('') + '</div></td></tr>' : '');
+  }).join('') || '<tr><td colspan="7" class="muted">Aucune requête</td></tr>';
+}
+$('requests').onclick = e => {
+  const row = e.target.closest('tr.req');
+  if (!row) return;
+  open = open === row.dataset.id ? null : row.dataset.id;
+  renderRequests();
+};
+$('search').oninput = $('statusFilter').onchange = () => { firstPage('requests'); renderRequests(); };
+
+/* A file is late when it missed several of its cycles. */
+const LATE = {'/gtfs-rt-trips-idfm': 300, '/gtfs-rt-alerts-idfm': 120, '/gtfs': 86400};
+const health = f => f.modified == null ? ['bad', 'Absent'] : LATE[f.route] && data.now - f.modified > LATE[f.route] ? ['warn', 'En retard'] : ['good', 'À jour'];
+const JOBS = {'GTFS refresh': 'Rafraîchissement GTFS', 'Alerts generation': 'Génération des alertes', 'Trip updates generation': 'Génération des horaires'};
+const SOURCES = {siri: 'SIRI-Lite (PRIM)', disruptions: 'Perturbations (PRIM)', netex: 'Référentiel NeTEx (PRIM)', elevators: 'Ascenseurs (open data)', gtfs: 'GTFS statique (open data)'};
+const activity = (names, map) => table(['Nom', 'État', 'Dernier succès', 'Durée', 'Aujourd\'hui', 'Échecs', 'Dernière erreur'],
+  Object.entries(map).map(([k, a]) => [esc(names[k] || k),
+    a.last_success === a.last_run ? state('good', 'OK') : state('bad', 'En échec'),
+    a.last_success ? 'il y a ' + since(a.last_success) : 'jamais',
+    num(a.last_millis) + ' ms', num(a.today), num(a.failures) + ' / ' + num(a.runs),
+    '<span class="clip" title="' + esc(a.last_error) + '">' + esc(a.last_error || '—') + '</span>']));
+
+function renderLogs() {
+  const [shown, nav] = paged('logs', data.logs, 25, renderLogs);
+  $('logs').innerHTML = table(['Date', 'Niveau', 'Message'], shown.map(l => [when(l.at), state(l.level === 'ERROR' ? 'bad' : 'warn', l.level), '<span class="mono">' + esc(l.message) + '</span>']), 'Aucun avertissement depuis le démarrage') + nav;
+}
+
+function render() {
+  const {traffic: t, feeds, memory} = data;
+  const trips = feeds.trips || {}, alerts = feeds.alerts || {};
+  const problems = data.files.filter(f => f.route && health(f)[0] !== 'good').length
+    + Object.values({...data.jobs, ...data.upstream}).filter(a => a.last_success !== a.last_run).length;
+  $('overTiles').innerHTML =
+    tile('État général', problems ? state('warn', problems + ' à voir') : state('good', 'Tout va bien'), data.admin ? 'fichiers, tâches et sources' : 'fichiers publiés')
+    + tile('Voyages publiés', num(trips.entities), num(trips.realtime) + ' en temps réel')
+    + tile('Alertes', num(alerts.entities), 'perturbations et ascenseurs')
+    + (data.admin ? tile('Requêtes', num(t.total), num(t.unique_ips) + ' IP sur les ' + num(t.window) + ' dernières')
+      + tile('Mémoire', bytes(memory.used), memory.limit ? 'sur ' + bytes(memory.limit) : '')
+      + tile('Appels SIRI du jour', num(data.upstream.siri?.today), 'quota : 1 500') : '');
+  $('files').innerHTML = table(['Fichier', 'État', 'Âge', 'Taille', 'Chemin'], data.files.map(f => [esc(f.name), state(...health(f)),
+    f.modified == null ? '—' : since(f.modified), bytes(f.size), f.route ? '<span class="mono">' + f.route + '</span>' : '—']));
+  $('feedTiles').innerHTML =
+    tile('Voyages', num(trips.entities), 'publié ' + when(trips.published))
+    + tile('En temps réel', num(trips.realtime), trips.entities ? Math.round(100 * trips.realtime / trips.entities) + ' % du flux' : '')
+    + tile('Ajoutés', num(trips.added)) + tile('Supprimés', num(trips.canceled))
+    + tile('Horaires d\'arrêts', num(trips.stop_times), num(trips.skipped_stops) + ' arrêts sautés')
+    + tile('Alertes', num(alerts.entities), 'publié ' + when(alerts.published));
+  $('effects').innerHTML = bars(Object.entries(alerts.effects || {}).sort((a, b) => b[1] - a[1]));
+  $('causes').innerHTML = bars(Object.entries(alerts.causes || {}).sort((a, b) => b[1] - a[1]));
+
+  const current = {at: data.now, trips: trips.entities, realtime: trips.realtime, added: trips.added, canceled: trips.canceled, alerts: alerts.entities, memory: memory?.used};
+  const h = data.history.concat(current);
+  const volume = [['trips', 'Voyages publiés', 'var(--s1)'], ['realtime', 'En temps réel', 'var(--s2)']];
+  chart('cTrips', 'Voyages dans le flux', h, volume);
+  chart('cTrips2', 'Voyages dans le flux', h, volume);
+  chart('cChanges', 'Voyages ajoutés et supprimés', h, [['added', 'Ajoutés', 'var(--s1)'], ['canceled', 'Supprimés', 'var(--s2)']]);
+  chart('cAlerts', 'Alertes publiées', h, [['alerts', 'Alertes', 'var(--s1)']]);
+  chart('cUnmatched', 'Courses SIRI non rattachées', data.history.filter(r => r.unmatched != null), [['unmatched', 'Non rattachées', 'var(--s2)']]);
+  if (data.admin) renderAdmin(h);
+  flashChanges();
+  status();
+}
+
+function renderAdmin(h) {
+  const {traffic: t, memory} = data;
+  $('trafficTiles').innerHTML =
+    tile('Requêtes depuis le démarrage', num(t.total), 'détail sur les ' + num(t.window) + ' dernières')
+    + tile('IP uniques', num(t.unique_ips))
+    + tile('Durée médiane', t.median_millis == null ? '—' : num(t.median_millis) + ' ms', t.p95_millis == null ? '' : '95 % sous ' + num(t.p95_millis) + ' ms')
+    + tile('Erreurs (4xx et 5xx)', t.window ? (100 * t.errors / t.window).toFixed(1) + ' %' : '—', num(t.errors) + ' requêtes')
+    + tile('Non modifié (304)', t.window ? Math.round(100 * t.not_modified / t.window) + ' %' : '—', 'téléchargements évités');
+  $('tops').innerHTML = [['endpoints', t.endpoints], ['adresses IP', t.ips], ['pays', t.countries.map(([c, n]) => [(flag(c) + ' ' + c).trim(), n])], ['referers', t.referers], ['user-agents', t.agents], ['statuts', t.statuses]]
+    .map(([name, list]) => '<div class="card"><h2>Top ' + name + '</h2>' + bars(list) + '</div>').join('');
+  $('systemTiles').innerHTML =
+    tile('Mémoire du conteneur', bytes(memory.used), memory.limit ? Math.round(100 * memory.used / memory.limit) + ' % de ' + bytes(memory.limit) : '')
+    + tile('Processus', bytes(memory.resident), 'pic : ' + bytes(memory.peak))
+    + tile('En marche depuis', since(data.started), when(data.started));
+  $('jobs').innerHTML = activity(JOBS, data.jobs);
+  $('upstream').innerHTML = activity(SOURCES, data.upstream);
+  renderLogs();
+  renderRequests();
+  const traffic = [['ok', 'Réussies', 'var(--s1)'], ['errors', 'En erreur', 'var(--bad)']];
+  chart('cTraffic', 'Requêtes par tranche de 10 min (24 h)', t.series, traffic, {stacked: true});
+  chart('cTraffic2', 'Requêtes par tranche de 10 min (24 h)', t.series, traffic, {stacked: true});
+  chart('cMemory', 'Mémoire du conteneur', h, [['memory', 'Mémoire', 'var(--s1)']], {format: bytes, limit: memory.limit});
+  chart('cCpu', 'Processeur (cœurs occupés)', data.history, [['cpu', 'Cœurs', 'var(--s1)']], {format: v => v.toFixed(2), decimals: true, floor: 1});
+}
+
+/* A tile whose value moved since the last reading lights up. */
+const seen = new Map();
+function flashChanges() {
+  document.querySelectorAll('.tiles').forEach(group => [...group.children].forEach(card => {
+    const key = group.id + '|' + card.querySelector('.label').textContent;
+    const value = card.querySelector('.value'), sinceValue = value.querySelector('[data-since]');
+    if (sinceValue) return;
+    if (seen.has(key) && seen.get(key) !== value.textContent) value.classList.add('flash');
+    seen.set(key, value.textContent);
+  }));
+}
+
+let received = 0, failure = null;
+function status() {
+  const auto = $('auto').checked;
+  $('status').className = 'muted' + (failure ? ' off' : auto ? '' : ' paused');
+  if (!data) { $('updated').textContent = failure ? 'Actualisation impossible : ' + failure : 'Chargement…'; return; }
+  const age = span(Math.round((Date.now() - received) / 1000));
+  $('updated').textContent = (failure ? 'Hors ligne (' + failure + ') · dernières données il y a ' + age
+    : (auto ? 'En direct' : 'En pause') + ' · actualisé il y a ' + age) + ' · version ' + data.version;
+}
+
+let busy = false;
+async function refresh() {
+  if (busy) return;
+  busy = true;
+  try {
+    const response = await fetch('/dashboard/api/data');
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    data = await response.json();
+    received = Date.now();
+    skew = Math.floor(received / 1000) - data.now;
+    failure = null;
+    setAdmin(data.admin);
+    render();
+  } catch (e) {
+    failure = e.message;
+  }
+  busy = false;
+  status();
+}
+$('refresh').onclick = refresh;
+const live = () => $('auto').checked && !document.hidden;
+setInterval(() => { if (live()) { refresh(); networkRefresh(); } }, 5000);
+setInterval(() => {
+  document.querySelectorAll('[data-since]').forEach(e => e.textContent = span(Math.max(0, serverNow() - e.dataset.since)));
+  status();
+}, 1000);
+$('auto').onchange = document.onvisibilitychange = () => { $('refresh').hidden = $('auto').checked; if (live()) refresh(); status(); };
+addEventListener('resize', redraw);
+show(decodeURIComponent(location.hash.slice(1)));
+refresh();
+</script>
+<script src="/dashboard/leaflet.js"></script>
+<script src="/dashboard/network.js"></script>
+<script src="/dashboard/map.js"></script>
+</body>
+</html>

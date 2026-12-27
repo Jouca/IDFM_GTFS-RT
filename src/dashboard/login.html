@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dashboard GTFS-RT</title>
+<style>
+:root{color-scheme:light dark;--page:#f9f9f9;--card:#fff;--ink:#191919;--muted:#666;--line:#e7e7e7;--accent:#257de0;--bad:#dc3c3d}
+@media(prefers-color-scheme:dark){:root{--page:#0b0b0b;--card:#191919;--ink:#efefef;--muted:#9c9c9c;--line:#303030;--accent:#338ced}}
+*{box-sizing:border-box}
+a{color:var(--accent)}
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--page);color:var(--ink);font-family:system-ui,-apple-system,"Segoe UI",sans-serif;padding:16px}
+form{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:28px;width:100%;max-width:340px}
+h1{font-size:1.15rem;margin:0 0 4px}
+p{color:var(--muted);font-size:.85rem;margin:0 0 18px}
+label{display:block;font-size:.8rem;margin-bottom:6px}
+input,button{width:100%;font:inherit;padding:9px 11px;border-radius:6px;border:1px solid var(--line);background:var(--page);color:var(--ink)}
+button{margin-top:12px;background:var(--accent);border-color:var(--accent);color:#fff;cursor:pointer;font-weight:600}
+.msg{color:var(--bad);margin:12px 0 0;min-height:1.2em}
+</style>
+</head>
+<body>
+<form method="post" action="/dashboard/login">
+  <h1>Dashboard GTFS-RT</h1>
+  <p>Administration : accès réservé. <a href="/dashboard">Retour au tableau de bord</a></p>
+  <label for="token">Clé d'accès</label>
+  <input id="token" name="token" type="password" required autofocus autocomplete="current-password">
+  <button type="submit">Entrer</button>
+  <p class="msg" role="alert">__MESSAGE__</p>
+</form>
+</body>
+</html>

@@ -10,6 +10,8 @@ use arc_swap::ArcSwapOption;
 use chrono::{NaiveDate, NaiveDateTime, TimeZone, Timelike};
 use prost::Message;
 use serde_json::Value;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::EnvFilter;
 
 use crate::alerts::{self, StopClosure};
@@ -19,6 +21,7 @@ use crate::gtfs::fetch::{self, DataDir};
 use crate::gtfs::{enrich, Gtfs};
 use crate::http::{self, Files, ALERTS_FEED, TRIPS_FEED};
 use crate::json::Node;
+use crate::monitor;
 use crate::trips::{self, siri, Generator};
 use crate::util::{http_get, now_epoch, write_atomically, Result};
 
@@ -51,17 +54,21 @@ impl AlertsJob {
         if let Some(key) = &self.config.api_key {
             headers.push(("apiKey", key));
         }
-        let mut body = Vec::new();
-        std::io::copy(
-            &mut http_get(&self.config.alerts_url, &headers, Duration::from_secs(10), Duration::from_secs(60))?,
-            &mut body,
-        )?;
-        let data: Value = serde_json::from_slice(&body)?;
+        let (data, body) = monitor::upstream("disruptions", || {
+            let mut body = Vec::new();
+            std::io::copy(
+                &mut http_get(&self.config.alerts_url, &headers, Duration::from_secs(10), Duration::from_secs(60))?,
+                &mut body,
+            )?;
+            Ok((serde_json::from_slice::<Value>(&body)?, body))
+        })?;
         write_atomically(&self.work.join(ALERTS_DATA), &body)?;
 
         let elevators = self
             .elevators
-            .get(Instant::now(), || enrich::fetch_elevators(&self.config).map(Arc::new))
+            .get(Instant::now(), || {
+                monitor::upstream("elevators", || enrich::fetch_elevators(&self.config)).map(Arc::new)
+            })
             .unwrap_or_else(|e| {
                 tracing::warn!("Elevator alerts unavailable: {e}");
                 Arc::default()
@@ -87,12 +94,14 @@ fn fetch_siri(config: &Config) -> Result<(Node, Vec<u8>)> {
     if let Some(key) = &config.api_key {
         headers.push(("apiKey", key));
     }
-    let mut body = Vec::new();
-    std::io::copy(
-        &mut http_get(&config.siri_url, &headers, Duration::from_secs(5), Duration::from_secs(20))?,
-        &mut body,
-    )?;
-    Ok((serde_json::from_slice(&body)?, body))
+    monitor::upstream("siri", || {
+        let mut body = Vec::new();
+        std::io::copy(
+            &mut http_get(&config.siri_url, &headers, Duration::from_secs(5), Duration::from_secs(20))?,
+            &mut body,
+        )?;
+        Ok((serde_json::from_slice(&body)?, body))
+    })
 }
 
 /// The trip updates job.
@@ -145,18 +154,21 @@ impl TripsJob {
 }
 
 /// Runs a job, logging an error or a panic so that the next run still happens.
-fn guarded(name: &str, job: impl FnOnce() -> Result<()>) -> bool {
-    match catch_unwind(AssertUnwindSafe(job)) {
-        Ok(Ok(())) => true,
+fn guarded(name: &'static str, job: impl FnOnce() -> Result<()>) -> bool {
+    let started = Instant::now();
+    let (usable, error) = match catch_unwind(AssertUnwindSafe(job)) {
+        Ok(Ok(())) => (true, None),
         Ok(Err(error)) => {
             tracing::error!("{name} failed: {error}");
-            true
+            (true, Some(error.to_string()))
         }
         Err(_) => {
             tracing::error!("{name} panicked");
-            false
+            (false, Some("panic".to_owned()))
         }
-    }
+    };
+    monitor::job(name, started, error);
+    usable
 }
 
 /// Sleeps to the next multiple of `interval` after `*due`, skipping the ticks already missed.
@@ -191,8 +203,7 @@ fn refresh_static(config: &Config, dir: &DataDir, store: &Store) {
     });
 }
 
-fn start_jobs(config: Config, work: PathBuf, dir: DataDir) {
-    let store: Store = Arc::default();
+fn start_jobs(config: Config, work: PathBuf, dir: DataDir, store: Store) {
     // Set once the alerts have been tried a first time: the trip updates read their closures
     let first_alerts: Arc<OnceLock<()>> = Arc::default();
 
@@ -271,7 +282,11 @@ async fn shutdown_signal() {
 pub fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
     Config::load_env_file(); // before the logger, which reads RUST_LOG
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    tracing_subscriber::fmt().with_env_filter(filter).with_target(false).with_ansi(false).init();
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(tracing_subscriber::fmt::layer().with_target(false).with_ansi(false))
+        .with(monitor::LogLayer)
+        .init();
     let config = Config::load();
     if config.api_key.is_none() {
         tracing::warn!("API_KEY is not set: PRIM will refuse SIRI, disruptions and NeTEx requests");
@@ -289,7 +304,9 @@ pub fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         let listener = tokio::net::TcpListener::bind(("0.0.0.0", config.port)).await?;
         tracing::info!("Listening on port {}", config.port);
         let router = http::router(files, config.debug);
-        start_jobs(config, work, dir);
+        let store = Store::default();
+        let router = crate::dashboard::attach(router, work.clone(), dir.clone(), store.clone());
+        start_jobs(config, work, dir, store);
         axum::serve(listener, router).with_graceful_shutdown(shutdown_signal()).await?;
         Ok(())
     })

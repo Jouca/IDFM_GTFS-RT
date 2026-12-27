@@ -120,9 +120,19 @@ Settings come from environment variables, completed by a `.env` file in the work
 | `SPRING_PROFILES_ACTIVE` | none | `debug` exposes the debug endpoints (name kept for compatibility) |
 | `GTFSRT_DEBUG_DUMP` | `false` | Write `entities_trips.json`, used by `/getEntities` |
 | `SIRI_URL`, `ALERTS_URL`, `ELEVATORS_URL`, `NETEX_URL` | IDFM | Override the data sources, e.g. to test against recordings |
+| `DASHBOARD_TOKEN` | none | Key of the dashboard administration (letters, digits, `-` and `_`) |
+| `DASHBOARD_WEBHOOK` | none | Discord or Slack webhook told when a feed or a source stops working |
 | `RUST_LOG` | `info` | Log level |
 
 The static GTFS is checked at startup, then at 03:00, 08:00, 13:00 and 17:00 (container local time, UTC by default). An unchanged source is rebuilt once a day at most.
+
+## 📊 Dashboard
+
+`/dashboard` is public: state of the published files, lines and their plans, stops, a map of the vehicles (positions estimated from the timetable) and data quality.
+
+The request traffic, the system and the log are reserved to the administrator, who signs in at `/dashboard/admin` with `DASHBOARD_TOKEN`. Without a key the administration is disabled. Use a long random one, for instance `openssl rand -hex 24`.
+
+The request log holds IP addresses. It stays in memory and is never written to disk.
 
 ## 📡 API Endpoints
 
@@ -211,6 +221,8 @@ src/
 ├── config.rs           # Environment settings
 ├── http.rs             # Endpoints, validators, compression
 ├── alerts.rs           # Disruption and elevator alerts, stop closures
+├── monitor.rs          # Job runs, upstream calls and warnings, for the dashboard
+├── dashboard/          # Web dashboard (Leaflet is vendored, see LEAFLET-LICENSE)
 ├── gtfs/
 │   ├── mod.rs          # In-memory GTFS and its indexes
 │   ├── fetch.rs        # Download, rebuild decision, loading
