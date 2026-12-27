@@ -322,7 +322,7 @@ mod tests {
             },
         );
         let mut update = stop_update(sequence, stop);
-        update.arrival = event(now() + 900);
+        update.arrival = event(now() + 900, 60);
         update_mut(&mut entity).stop_time_update.push(update);
         vec![entity]
     }

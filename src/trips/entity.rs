@@ -5,9 +5,25 @@ use crate::pb::{trip_descriptor, FeedEntity, TripDescriptor, TripUpdate};
 
 pub use trip_descriptor::ScheduleRelationship as TripRelationship;
 
-pub fn event(time: i64) -> Option<StopTimeEvent> {
+/// Expected error, in seconds, of a published time. SIRI gives none: these are the producer's
+/// convention for how the time was obtained.
+pub mod uncertainty {
+    /// The vehicle was seen at the stop.
+    pub const OBSERVED: i32 = 0;
+    /// The operator's prediction for this stop.
+    pub const PREDICTED: i32 = 60;
+    /// A delay measured at another stop, applied to the timetable.
+    pub const EXTRAPOLATED: i32 = 180;
+    /// The last known delay of a trip SIRI no longer reports.
+    pub const STALE: i32 = 300;
+    /// The timetable alone.
+    pub const SCHEDULED: i32 = 600;
+}
+
+pub fn event(time: i64, uncertainty: i32) -> Option<StopTimeEvent> {
     Some(StopTimeEvent {
         time: Some(time),
+        uncertainty: Some(uncertainty),
         ..Default::default()
     })
 }

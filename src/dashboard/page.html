@@ -23,6 +23,7 @@ nav h3{font-size:.68rem;text-transform:uppercase;letter-spacing:.06em;color:var(
 aside button{border:0;background:none;width:100%;text-align:left;font-size:.88rem;padding:7px 10px}
 #adminLink{font-size:.88rem;padding:7px 10px;text-decoration:none;white-space:nowrap}
 aside button[aria-selected=true]{background:var(--hover);box-shadow:inset 3px 0 var(--s1);font-weight:600}
+.seg:empty{display:none}
 .seg{display:inline-flex;flex-wrap:wrap;gap:0;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:2px}
 .seg button{border:0;background:none;padding:5px 12px}
 .seg button[aria-selected=true]{background:var(--hover);box-shadow:none;font-weight:600}
@@ -307,8 +308,10 @@ th[data-sort]:hover{color:var(--ink)}
       <button id="qExport">⤓ Exporter en CSV</button>
     </div>
     <p class="muted gap" id="qHelp"></p>
+    <div class="seg" id="qReasons"></div>
     <div class="scroll" id="qTable"></div>
   </div>
+  <div class="card gap"><h2>Validation des flux (MobilityData)</h2><div id="qValidation"></div></div>
 </section>
 
 <section data-tab="Flux">

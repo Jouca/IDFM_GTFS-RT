@@ -108,6 +108,39 @@ struct Candidate<'a> {
     times: Vec<(u32, i64)>,
 }
 
+/// Why [`Gtfs::find_trip`] found nothing for a journey.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unmatched {
+    /// The timetable has no trip for the line.
+    Line,
+    /// Only one call is left to compare: the matching needs two.
+    SingleCall,
+    /// Fewer than two calls are at stops the timetable knows.
+    UnknownStops,
+    /// No trip of the line runs that day.
+    Service,
+    /// Trips serve the stops, none of them the destination.
+    Destination,
+    /// No trip serves enough of the stops.
+    Stops,
+    /// Trips serve the stops, at other times.
+    Times,
+}
+
+impl Unmatched {
+    pub fn code(self) -> &'static str {
+        match self {
+            Unmatched::Line => "line",
+            Unmatched::SingleCall => "single_call",
+            Unmatched::UnknownStops => "unknown_stops",
+            Unmatched::Service => "service",
+            Unmatched::Destination => "destination",
+            Unmatched::Stops => "stops",
+            Unmatched::Times => "times",
+        }
+    }
+}
+
 /// Total gap of a candidate within one window, `None` when it is not credible.
 fn evaluate(candidate: &Candidate, calls: &[(Option<u32>, i64)], window: (i64, i64)) -> Option<i64> {
     let mut total = 0;
@@ -179,6 +212,49 @@ impl Gtfs {
             }
         }
         result
+    }
+
+    /// Names the first constraint of the matching that no trip of the line satisfies.
+    pub fn why_unmatched(&self, query: &Query) -> Unmatched {
+        if self.trips_of_route(query.route_id).next().is_none() {
+            return Unmatched::Line;
+        }
+        if query.calls.len() < 2 {
+            return Unmatched::SingleCall;
+        }
+        let calls: Vec<(Option<u32>, i64)> = query
+            .calls
+            .iter()
+            .map(|c| (self.stop_number(&c.stop_id), seconds_of_day(c.time)))
+            .collect();
+        let Some(first) = query.calls.first().filter(|_| calls.iter().filter(|c| c.0.is_some()).count() >= 2) else {
+            return Unmatched::UnknownStops;
+        };
+        let day = paris(first.time).date_naive();
+        let mut days = vec![day];
+        if paris(first.time).hour() < 8 {
+            days.extend(day.pred_opt());
+        }
+        if !self.trips_of_route(query.route_id).any(|t| days.iter().any(|&d| self.runs_on(t, d))) {
+            return Unmatched::Service;
+        }
+        let required = 2.max(calls.len().div_ceil(2));
+        let serving = |destination: Option<&str>| {
+            let relaxed = Query { destination, headsign: None, ..query.clone() };
+            days.iter().any(|&date| {
+                self.candidates(&relaxed, &calls, None, date, true).iter().any(|candidate| {
+                    let served = calls.iter().filter(|(stop, _)| candidate.times.iter().any(|(s, _)| Some(*s) == *stop));
+                    served.count() >= required
+                })
+            })
+        };
+        if serving(query.destination) {
+            Unmatched::Times
+        } else if query.destination.is_some() && serving(None) {
+            Unmatched::Destination
+        } else {
+            Unmatched::Stops
+        }
     }
 
     /// The trip whose schedule is closest to the calls, trying progressively looser constraints:
@@ -406,5 +482,30 @@ mod tests {
         let far = gtfs.fit("IDFM:OP:1002", &calls);
         assert_eq!(near.matched_stops, 2);
         assert!(near.better_than(&far) && !far.better_than(&near));
+    }
+
+    #[test]
+    fn an_unmatched_journey_is_given_its_cause() {
+        let gtfs = fixture::line();
+        let call = |stop: &str, time: &str| EstimatedCall {
+            stop_id: stop.to_owned(),
+            time: crate::util::parse_instant(&format!("2026-07-13T{time}:00+02:00")).unwrap(),
+        };
+        let why = |route_id: &str, calls: &[EstimatedCall]| {
+            gtfs.why_unmatched(&Query {
+                route_id,
+                calls,
+                arrival: false,
+                destination: None,
+                headsign: None,
+                direction_id: None,
+                excluded: &HashSet::new(),
+            })
+        };
+        let pair = [call("IDFM:102", "10:05"), call("IDFM:103", "10:10")];
+        assert_eq!(why("IDFM:C99", &pair), Unmatched::Line);
+        assert_eq!(why("IDFM:C01", &pair[..1]), Unmatched::SingleCall);
+        assert_eq!(why("IDFM:C01", &[call("x", "10:05"), call("y", "10:10")]), Unmatched::UnknownStops);
+        assert_eq!(why("IDFM:C01", &[call("IDFM:102", "03:00"), call("IDFM:103", "03:05")]), Unmatched::Times);
     }
 }

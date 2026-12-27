@@ -126,6 +126,15 @@ Settings come from environment variables, completed by a `.env` file in the work
 
 The static GTFS is checked at startup, then at 03:00, 08:00, 13:00 and 17:00 (container local time, UTC by default). An unchanged source is rebuilt once a day at most.
 
+## ✅ Feed validation
+
+An optional container runs the [MobilityData GTFS-RT validator](https://github.com/MobilityData/gtfs-realtime-validator) on both feeds every 6 hours; the dashboard shows the result under « Qualité ». Each run takes about 7 GB of memory for a minute or two. Add `COMPOSE_PROFILES=validator` to `.env`, then `docker compose up -d`. `VALIDATION_HOURS` and `VALIDATION_HEAP` can be set on the container.
+
+## 🧾 Conventions of the TripUpdate feed
+
+- Trips matching no scheduled trip are published with `schedule_relationship = NEW`.
+- `uncertainty`, in seconds: 0 seen at the stop, 60 predicted by the operator, 180 delay applied from another stop, 300 last known delay, 600 timetable only. SIRI gives no error margin: these are the producer's convention.
+
 ## 📊 Dashboard
 
 `/dashboard` is public: state of the published files, lines and their plans, stops, a map of the vehicles (positions estimated from the timetable) and data quality.

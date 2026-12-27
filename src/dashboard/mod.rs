@@ -177,6 +177,10 @@ async fn api(
             "stop" => network.stop(text("id")),
             "trip" => network.trip(text("id")),
             "quality" => network.quality(),
+            // Written by the validator container, when it runs
+            "validation" => std::fs::read(dashboard.state_file.with_file_name("validation.json"))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok()),
             "gps" => Some(dashboard.gps.read()),
             "pictos" => Some(json!(pictos::PICTOS.iter().map(|p| p.0).collect::<Vec<_>>())),
             "map" => {

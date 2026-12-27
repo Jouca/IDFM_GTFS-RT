@@ -126,6 +126,18 @@ fn an_unmatched_vehicle_is_added_with_its_local_start_time() {
     assert_eq!(feeds.main.entity[0].id, "EJ-OP:VehicleJourney::x:LOC");
     assert_eq!((update.trip.start_date(), update.trip.start_time()), ("20260713", "15:00:00"));
     assert_eq!(update.stop_time_update.iter().map(|u| u.stop_sequence()).collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(relationship(&update.trip), TripRelationship::New);
+}
+
+#[test]
+fn each_time_says_how_sure_it_is() {
+    let gtfs = fixture::line();
+    // Two minutes late at the first stop, where the operator predicts; the next one only has a timetable
+    let late = journey("OP:VehicleJourney::a:LOC", vec![call(102, "10:05", "10:07"), call(103, "10:10", "10:20")]);
+    let feeds = Generator::new(180).build(&gtfs, &payload(vec![late]), &[], at("10:00"));
+    let updates = &feeds.main.entity[0].trip_update.as_ref().unwrap().stop_time_update;
+    let sure: Vec<i32> = updates.iter().map(|u| u.arrival.unwrap().uncertainty()).collect();
+    assert_eq!(sure, [uncertainty::PREDICTED, uncertainty::EXTRAPOLATED]);
 }
 
 #[test]
@@ -155,7 +167,7 @@ fn the_feed_survives_a_protobuf_round_trip() {
 fn stop_times_going_backwards_are_removed() {
     let update = |sequence, time| {
         let mut u = stop_update(sequence, "S");
-        u.arrival = event(time);
+        u.arrival = event(time, 60);
         u
     };
     let mut updates = vec![update(1, 100), update(2, 90), update(3, 110), update(2, 120)];
@@ -199,6 +211,6 @@ fn the_cycle_summary_counts_what_was_published() {
     let feeds = Generator::new(180).build(&gtfs, &payload(vec![on_time_journey()]), &[], at("10:00"));
     assert_eq!(
         cycle_summary(1, &feeds.main, true, 1500),
-        "[Trips] cycle: 1 SIRI journeys | feed 1 entities (1 with real-time, 0 ADDED, 0 CANCELED) | DEGRADED (no real-time) | 1.5 s"
+        "[Trips] cycle: 1 SIRI journeys | feed 1 entities (1 with real-time, 0 NEW, 0 CANCELED) | DEGRADED (no real-time) | 1.5 s"
     );
 }

@@ -95,8 +95,7 @@ impl PassedStopHistory {
             .iter()
             .position(|u| is_upcoming(u, now))
             .unwrap_or(current.len());
-        #[allow(deprecated)]
-        let added = kind == TripRelationship::Added;
+        let added = kind == TripRelationship::New;
         // The stop sequences of an added trip are renumbered every cycle: they cannot be remembered
         let result: Vec<StopTimeUpdate> = if first_upcoming == current.len() || added {
             current.into_iter().filter(|u| !is_elapsed(u, now)).collect()
@@ -131,8 +130,8 @@ mod tests {
 
     fn at(sequence: u32, time: i64) -> StopTimeUpdate {
         let mut update = stop_update(sequence, &format!("IDFM:{sequence}"));
-        update.arrival = event(time);
-        update.departure = event(time);
+        update.arrival = event(time, 60);
+        update.departure = event(time, 60);
         update
     }
 

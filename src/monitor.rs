@@ -42,6 +42,8 @@ pub struct Issue {
     pub vehicle: String,
     pub destination: Option<String>,
     pub delay_minutes: Option<i64>,
+    /// Why no trip was found, for the unmatched ones.
+    pub reason: Option<&'static str>,
 }
 
 /// How the last SIRI payload was matched to the timetable.
@@ -55,6 +57,8 @@ pub struct Quality {
     /// Journeys matching no trip, published as ADDED.
     pub unmatched: Vec<Issue>,
     pub unmatched_total: usize,
+    /// Journeys received for each line having an unmatched one.
+    pub line_journeys: BTreeMap<String, usize>,
     /// Journeys too late to be believed.
     pub implausible: Vec<Issue>,
 }
@@ -75,6 +79,7 @@ static STATE: Mutex<State> = Mutex::new(State {
         dropped: 0,
         unmatched: Vec::new(),
         unmatched_total: 0,
+        line_journeys: BTreeMap::new(),
         implausible: Vec::new(),
     },
     jobs: BTreeMap::new(),

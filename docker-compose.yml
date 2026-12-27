@@ -24,6 +24,24 @@ services:
       - traefik.http.routers.gtfs.rule=Host(`gtfsidfm.clarifygdps.com`)
       - traefik.http.services.gtfs.loadbalancer.server.port=8507
 
+  # Optional: the MobilityData GTFS-RT validator, shown on the dashboard. It takes about
+  # 7 GB of memory for a minute or two at each run. Enable with COMPOSE_PROFILES=validator.
+  validator:
+    image: ghcr.io/mobilitydata/gtfs-realtime-validator:latest
+    container_name: gtfs_validator
+    profiles: [validator]
+    restart: unless-stopped
+    mem_limit: 12g
+    cpus: 4
+    entrypoint: ["python3", "-u", "/validator/run.py"]
+    environment:
+      - APP_URL=http://app:8507
+    volumes:
+      - ./validator:/validator:ro
+      - gtfs_data:/data
+    networks:
+      - gtfs_net
+
 volumes:
   gtfs_data:
 

@@ -214,8 +214,7 @@ fn trip_of(update: &crate::pb::TripUpdate, gtfs: &Gtfs, catalog: &Catalog, now: 
     let date = NaiveDate::parse_from_str(descriptor.start_date(), "%Y%m%d").unwrap_or_else(|_| paris(now).date_naive());
     let day = day_start(date);
     let kind = match descriptor.schedule_relationship.and_then(|r| Relation::try_from(r).ok()) {
-        #[allow(deprecated)]
-        Some(Relation::Added) => Kind::Added,
+        Some(Relation::New) => Kind::Added,
         Some(Relation::Canceled) => Kind::Canceled,
         _ => Kind::Scheduled,
     };

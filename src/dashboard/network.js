@@ -437,6 +437,17 @@ function byLine(issues) {
     destinations: [...new Set(g.issues.map(i => i.destination).filter(Boolean))]}));
 }
 const sample = l => '<details><summary>' + num(l.count) + ' référence(s)</summary><div class="mono">' + l.issues.slice(0, 20).map(i => esc(i.vehicle)).join('<br>') + (l.count > 20 ? '<br>…' : '') + '</div></details>';
+const REASONS = {times: 'Horaire trop éloigné', stops: 'Arrêts sans voyage correspondant', destination: 'Destination non desservie',
+  service: 'Ligne sans service ce jour-là', line: 'Ligne sans horaires', unknown_stops: 'Arrêts inconnus du GTFS', single_call: 'Un seul arrêt annoncé'};
+let qReason = '';
+/* The causes of one line or of them all, the most frequent first. */
+function reasons(issues) {
+  const counts = new Map();
+  for (const i of issues) counts.set(i.reason, (counts.get(i.reason) || 0) + 1);
+  return [...counts].sort((a, b) => b[1] - a[1]);
+}
+const causes = l => reasons(l.issues).map(([r, n]) => REASONS[r] + (l.issues.length > n ? ' (' + n + ')' : '')).join(', ');
+const lost = l => Math.round(100 * l.count / (quality.lineJourneys[l.issues[0].lineId] || l.count));
 const GROUP_COLUMNS = [column('Ligne', l => l.short, l => badge(l.line)), column('Opérateur', l => l.agency, l => esc(l.agency))];
 const KINDS = {
   silent: {name: 'Sans temps réel', accent: 'var(--warn)', help: 'Lignes qui devraient circuler d\'après le GTFS et dont aucun voyage n\'est suivi.',
@@ -445,8 +456,9 @@ const KINDS = {
     rows: d => d.late, sort: 3, columns: [...LINE_COLUMNS, column('Retard moyen', l => l.delay, l => pill(l.delay), l => Math.round(l.delay / 60)), column('Suivis', l => l.tracked, l => num(l.tracked))]},
   canceled: {name: 'Suppressions', accent: '#d6007f', help: 'Voyages publiés comme supprimés.',
     rows: d => d.canceled, sort: 3, columns: [...LINE_COLUMNS, column('Supprimés', l => l.canceled, (l, max) => countBar(l.canceled, max))]},
-  unmatched: {name: 'Non rattachées', accent: 'var(--s2)', help: 'Courses SIRI sans voyage correspondant au GTFS : publiées comme « ajoutées ».',
-    rows: d => byLine(d.unmatched), sort: 2, columns: [...GROUP_COLUMNS, column('Courses', l => l.count, (l, max) => countBar(l.count, max)),
+  unmatched: {name: 'Non rattachées', accent: 'var(--s2)', help: 'Courses SIRI sans voyage correspondant au GTFS : publiées comme « ajoutées » (NEW).',
+    rows: d => byLine(d.unmatched.filter(i => !qReason || i.reason === qReason)), sort: 2, columns: [...GROUP_COLUMNS, column('Courses', l => l.count, (l, max) => countBar(l.count, max)),
+      column('Part de la ligne', l => lost(l), l => lost(l) + ' %'), column('Cause', causes, l => esc(causes(l))),
       column('Destinations', l => l.destinations.join(', '), l => esc(l.destinations.slice(0, 3).join(', ') || '—') + (l.destinations.length > 3 ? ' <span class="muted">+' + (l.destinations.length - 3) + '</span>' : '')),
       column('Références SIRI', l => l.count, sample, l => l.issues.map(i => i.vehicle).join(' '))]},
   implausible: {name: 'Retards aberrants', accent: '#8a5cf6', help: 'Courses écartées : leur retard est trop grand pour être cru.',
@@ -456,7 +468,7 @@ const KINDS = {
 function qualityRows() {
   const kind = KINDS[qKind], needle = $('qSearch').value.trim().toLowerCase();
   const all = kind.rows(quality);
-  const rows = all.filter(l => (qMode < 0 || MODES[qMode][1].includes(l.kind)) && (!needle || [l.short, l.long, l.agency, l.destinations?.join(' ')].join(' ').toLowerCase().includes(needle)));
+  const rows = all.filter(l => (qMode < 0 || MODES[qMode][1].includes(l.kind)) && (!needle || [l.short, l.long, l.agency, l.destinations?.join(' '), qKind === 'unmatched' ? causes(l) : ''].join(' ').toLowerCase().includes(needle)));
   const [index, down] = qSort || [kind.sort, true];
   const key = kind.columns[index].key;
   rows.sort((a, b) => (down ? -1 : 1) * (typeof key(a) === 'number' ? key(a) - key(b) : natural.compare(key(a), key(b))));
@@ -466,6 +478,8 @@ function renderQualityTable() {
   const {kind, all, rows, index, down} = qualityRows();
   $('qModes').innerHTML = ['Tous', ...MODES.map(m => m[0])].map((name, i) => '<button data-qmode="' + (i - 1) + '" aria-selected="' + (qMode === i - 1) + '">' + name + ' <span class="muted">' + (i ? all.filter(l => MODES[i - 1][1].includes(l.kind)).length : all.length) + '</span></button>').join('');
   $('qHelp').textContent = kind.help;
+  $('qReasons').innerHTML = qKind !== 'unmatched' || !quality.unmatched.length ? '' : [['', quality.unmatched.length], ...reasons(quality.unmatched)]
+    .map(([r, n]) => '<button data-reason="' + r + '" aria-selected="' + (qReason === r) + '">' + (REASONS[r] || 'Toutes les causes') + ' <span class="muted">' + num(n) + '</span></button>').join('');
   $('qTable').style.setProperty('--accent', kind.accent);
   const top = Math.max(1, ...all.map(l => qKind === 'silent' ? l.planned : qKind === 'canceled' ? l.canceled : l.count || 0));
   const [page, nav] = paged('quality', rows, 15, renderQualityTable);
@@ -483,7 +497,22 @@ function exportQuality() {
   link.click();
   URL.revokeObjectURL(link.href);
 }
+const RULES = {
+  E003: 'Voyage absent du GTFS', E004: 'Ligne absente du GTFS', E011: 'Arrêt absent du GTFS', E022: 'Heures non croissantes d\'un arrêt à l\'autre',
+  W001: 'Horodatage absent', W002: 'Identifiant de véhicule absent', W007: 'Publication à plus de 35 s d\'intervalle', W009: 'Relation horaire non précisée',
+};
+const FEED_NAMES = {trips: 'Horaires', alerts: 'Alertes'};
+function renderValidation(v) {
+  if (!v) return fill($('qValidation'), '<p class="muted">Aucune validation pour le moment.</p>');
+  const errors = v.rules.filter(r => r.severity === 'ERROR').length;
+  const rows = [...v.rules].sort((a, b) => (a.severity === 'ERROR' ? 0 : 1) - (b.severity === 'ERROR' ? 0 : 1) || b.count - a.count);
+  fill($('qValidation'), '<p class="muted">Contrôle du ' + new Date(v.at * 1000).toLocaleString('fr-FR', {dateStyle: 'short', timeStyle: 'short'}) + ' : ' + errors + ' règle(s) en erreur, ' + (rows.length - errors) + ' en avertissement.' + (v.ignored ? ' ' + num(v.ignored) + ' signalement(s) écarté(s) : courses NEW, que ce validateur ne connaît pas.' : '') + '</p>'
+    + (rows.length ? '<div class="scroll"><table><thead><tr><th>Règle</th><th>Gravité</th><th>Flux</th><th>Cas</th><th>Exemples</th></tr></thead><tbody>'
+      + rows.map(r => '<tr><td><span class="mono">' + esc(r.id) + '</span> ' + esc(RULES[r.id] || r.title) + '</td><td style="color:var(' + (r.severity === 'ERROR' ? '--bad' : '--warn') + ')">' + (r.severity === 'ERROR' ? '✖ Erreur' : '⚠ Avertissement') + '</td><td>' + esc(FEED_NAMES[r.feed] || r.feed) + '</td><td>' + num(r.count) + '</td>'
+        + '<td><details><summary>voir</summary><div class="mono">' + r.examples.map(esc).join('<br>') + '</div></details></td></tr>').join('') + '</tbody></table></div>' : '<p>Aucun problème relevé.</p>'));
+}
 async function loadQuality() {
+  api('validation').then(renderValidation);
   const [d, list] = await Promise.all([api('quality'), api('lines')]);
   if (!d || !list) return fill($('qTable'), loading);
   quality = d;
@@ -515,7 +544,7 @@ function showPlace(place, stop) {
   if (stop) pick('stop', stop);
 }
 document.addEventListener('click', e => {
-  const b = e.target.closest('[data-star],[data-line],[data-stop],[data-trip],[data-back],[data-mode],[data-map],[data-place],[data-stopmode],[data-kind],[data-qmode],[data-sort]');
+  const b = e.target.closest('[data-star],[data-line],[data-stop],[data-trip],[data-back],[data-mode],[data-map],[data-place],[data-stopmode],[data-kind],[data-qmode],[data-reason],[data-sort]');
   if (!b) return;
   const d = b.dataset;
   if (d.star) {
@@ -532,6 +561,7 @@ document.addEventListener('click', e => {
     $('qKinds').querySelectorAll('button').forEach(x => x.setAttribute('aria-selected', x.dataset.kind === qKind));
     renderQualityTable();
   } else if (d.qmode) { qMode = +d.qmode; firstPage('quality'); renderQualityTable(); }
+  else if (d.reason !== undefined) { qReason = d.reason; firstPage('quality'); renderQualityTable(); }
   else if (d.sort) {
     const [index, down] = qSort || [KINDS[qKind].sort, true];
     qSort = [+d.sort, +d.sort === index ? !down : true];

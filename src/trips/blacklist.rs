@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use rayon::prelude::*;
 use crate::json::Node;
 
-use super::entity::{event, stop_update, trip_entity, update_mut, TripRelationship};
+use super::entity::{event, stop_update, trip_entity, uncertainty, update_mut, TripRelationship};
 use super::siri;
 use crate::gtfs::finder::TripMeta;
 use crate::gtfs::Gtfs;
@@ -220,17 +220,17 @@ fn entity_from_trajectory(
         let mut update = stop_update(row.sequence, row.stop_id);
         match (observed, anchor) {
             (Some(observed), previous) if observed <= now || previous.is_none() => {
-                update.arrival = event(observed);
-                update.departure = event(observed);
+                update.arrival = event(observed, uncertainty::PREDICTED);
+                update.departure = event(observed, uncertainty::PREDICTED);
                 anchor = scheduled.map(|s| (observed, s));
             }
             (observed, Some((real, theoretical))) if observed.is_some() || scheduled.is_some() => {
-                update.arrival = arrival.and_then(|a| event(real + a - theoretical));
-                update.departure = departure.and_then(|d| event(real + d - theoretical));
+                update.arrival = arrival.and_then(|a| event(real + a - theoretical, uncertainty::EXTRAPOLATED));
+                update.departure = departure.and_then(|d| event(real + d - theoretical, uncertainty::EXTRAPOLATED));
             }
             _ => {
-                update.arrival = arrival.and_then(|a| event(a + median_delay));
-                update.departure = departure.and_then(|d| event(d + median_delay));
+                update.arrival = arrival.and_then(|a| event(a + median_delay, uncertainty::EXTRAPOLATED));
+                update.departure = departure.and_then(|d| event(d + median_delay, uncertainty::EXTRAPOLATED));
             }
         }
         updates.push(update);

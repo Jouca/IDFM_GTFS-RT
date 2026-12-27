@@ -27,8 +27,8 @@ use crate::pb::{feed_header, FeedEntity, FeedHeader, FeedMessage, TripDescriptor
 use crate::util::{day_start, is_digits, paris, parse_instant, service_day_start, split_colon, yyyymmdd};
 
 use entity::{
-    arrival_time, departure_time, event, is_skipped, relationship, skip, stop_update, trip_entity, update_mut,
-    TripRelationship,
+    arrival_time, departure_time, event, is_skipped, relationship, skip, stop_update, trip_entity, uncertainty,
+    update_mut, TripRelationship,
 };
 use health::{SiriHealth, Verdict};
 use passed::PassedStopHistory;
@@ -107,6 +107,13 @@ impl Prepared<'_> {
     fn preferred_calls(&self) -> &[EstimatedCall] {
         self.aimed.as_deref().unwrap_or(&self.expected)
     }
+
+    /// Whether to compare the calls with arrival times rather than departure times.
+    fn by_arrival(&self) -> bool {
+        self.calls.first().is_some_and(|c| {
+            c.get(siri::EXPECTED_ARRIVAL).is_some() || c.get(siri::AIMED_ARRIVAL).is_some()
+        })
+    }
 }
 
 struct Matched<'a> {
@@ -154,8 +161,8 @@ fn shifted_updates(gtfs: &Gtfs, trip_id: &str, day_start: i64, delay: i64) -> Op
         .iter()
         .map(|row| {
             let mut update = stop_update(row.sequence, row.stop_id);
-            update.arrival = row.arrival.and_then(|s| event(day_start + s + delay));
-            update.departure = row.departure.and_then(|s| event(day_start + s + delay));
+            update.arrival = row.arrival.and_then(|s| event(day_start + s + delay, uncertainty::STALE));
+            update.departure = row.departure.and_then(|s| event(day_start + s + delay, uncertainty::STALE));
             update
         })
         .collect();
@@ -240,9 +247,7 @@ fn prepare<'a>(gtfs: &Gtfs, journey: &'a Node, index: usize) -> Option<Prepared<
 /// Matches on timetable times first (they identify the course whatever the delay), then on
 /// predictions; a failed mission-code match is retried on the direction.
 fn find_trip(gtfs: &Gtfs, p: &Prepared, excluded: &HashSet<String>) -> Option<String> {
-    let arrival = p.calls.first().is_some_and(|c| {
-        c.get(siri::EXPECTED_ARRIVAL).is_some() || c.get(siri::AIMED_ARRIVAL).is_some()
-    });
+    let arrival = p.by_arrival();
     p.aimed.iter().chain(std::iter::once(&p.expected)).find_map(|calls| {
         let query = Query {
             route_id: &p.line_id,
@@ -292,13 +297,18 @@ fn last_call_at(gtfs: &Gtfs, calls: &[&Node], destination: Option<&str>) -> Opti
 }
 
 /// The expected time, or the aimed time shifted by the anchor delay, which keeps the delay from
-/// growing along SIRI's future-stop predictions.
-fn predicted(call: &Node, expected: &str, aimed: &str, anchor: Option<i64>) -> Option<i64> {
+/// growing along SIRI's future-stop predictions. Comes with its uncertainty.
+fn predicted(call: &Node, expected: &str, aimed: &str, anchor: Option<i64>) -> Option<(i64, i32)> {
     if let (Some(anchor), Some(time)) = (anchor, siri::time(call, aimed)) {
-        return Some(time + anchor);
+        let shifted = time + anchor;
+        let sure = siri::time(call, expected) == Some(shifted);
+        return Some((shifted, if sure { uncertainty::PREDICTED } else { uncertainty::EXTRAPOLATED }));
     }
-    let field = if call.get(expected).is_some() { expected } else { aimed };
-    siri::time(call, field)
+    if call.get(expected).is_some() {
+        siri::time(call, expected).map(|t| (t, uncertainty::PREDICTED))
+    } else {
+        siri::time(call, aimed).map(|t| (t, uncertainty::SCHEDULED))
+    }
 }
 
 fn stop_time_update(
@@ -321,8 +331,8 @@ fn stop_time_update(
     if skipped {
         skip(&mut update);
     } else {
-        update.arrival = predicted(call, siri::EXPECTED_ARRIVAL, siri::AIMED_ARRIVAL, anchor).and_then(event);
-        update.departure = predicted(call, siri::EXPECTED_DEPARTURE, siri::AIMED_DEPARTURE, anchor).and_then(event);
+        update.arrival = predicted(call, siri::EXPECTED_ARRIVAL, siri::AIMED_ARRIVAL, anchor).and_then(|(t, u)| event(t, u));
+        update.departure = predicted(call, siri::EXPECTED_DEPARTURE, siri::AIMED_DEPARTURE, anchor).and_then(|(t, u)| event(t, u));
     }
     Some(update)
 }
@@ -353,7 +363,7 @@ fn clear_invalid_stop_times(updates: &mut Vec<StopTimeUpdate>) {
     });
 }
 
-/// Publishes a vehicle that matches no GTFS trip as an ADDED trip.
+/// Publishes a vehicle that matches no GTFS trip as a NEW trip.
 fn added_entity(gtfs: &Gtfs, p: &Prepared, now: i64) -> Option<FeedEntity> {
     let id = format!("EJ-{}", p.vehicle_id);
     let mut updates: Vec<StopTimeUpdate> = Vec::new();
@@ -368,8 +378,8 @@ fn added_entity(gtfs: &Gtfs, p: &Prepared, now: i64) -> Option<FeedEntity> {
         if siri::is_skipped(call) {
             skip(&mut update);
         } else {
-            update.arrival = predicted(call, siri::EXPECTED_ARRIVAL, siri::AIMED_ARRIVAL, None).and_then(event);
-            update.departure = predicted(call, siri::EXPECTED_DEPARTURE, siri::AIMED_DEPARTURE, None).and_then(event);
+            update.arrival = predicted(call, siri::EXPECTED_ARRIVAL, siri::AIMED_ARRIVAL, None).and_then(|(t, u)| event(t, u));
+            update.departure = predicted(call, siri::EXPECTED_DEPARTURE, siri::AIMED_DEPARTURE, None).and_then(|(t, u)| event(t, u));
         }
         updates.push(update);
     }
@@ -387,8 +397,7 @@ fn added_entity(gtfs: &Gtfs, p: &Prepared, now: i64) -> Option<FeedEntity> {
         start_time: Some(first.format("%H:%M:%S").to_string()),
         ..Default::default()
     };
-    #[allow(deprecated)]
-    descriptor.set_schedule_relationship(TripRelationship::Added);
+    descriptor.set_schedule_relationship(TripRelationship::New);
     let mut entity = trip_entity(&id, descriptor);
     let update = update_mut(&mut entity);
     update.vehicle = Some(vehicle(p.vehicle_id));
@@ -421,9 +430,13 @@ fn recorded_updates(gtfs: &Gtfs, journey: &Node, trip_id: &str) -> Vec<StopTimeU
         };
         used.insert(sequence);
         let mut update = stop_update(sequence, &stop_id);
-        let time = |actual: &str, expected: &str| siri::time(call, actual).or_else(|| siri::time(call, expected));
-        update.arrival = time("ActualArrivalTime", siri::EXPECTED_ARRIVAL).and_then(event);
-        update.departure = time("ActualDepartureTime", siri::EXPECTED_DEPARTURE).and_then(event);
+        let time = |actual: &str, expected: &str| {
+            siri::time(call, actual)
+                .and_then(|t| event(t, uncertainty::OBSERVED))
+                .or_else(|| siri::time(call, expected).and_then(|t| event(t, uncertainty::PREDICTED)))
+        };
+        update.arrival = time("ActualArrivalTime", siri::EXPECTED_ARRIVAL);
+        update.departure = time("ActualDepartureTime", siri::EXPECTED_DEPARTURE);
         if siri::is_skipped(call) {
             skip(&mut update);
         }
@@ -481,8 +494,7 @@ pub fn cycle_summary(journeys: usize, feed: &FeedMessage, degraded: bool, millis
     let (mut realtime, mut added, mut canceled) = (0, 0, 0);
     for update in feed.entity.iter().filter_map(|e| e.trip_update.as_ref()) {
         match relationship(&update.trip) {
-            #[allow(deprecated)]
-            TripRelationship::Added => added += 1,
+            TripRelationship::New => added += 1,
             TripRelationship::Canceled => canceled += 1,
             _ => {
                 let has_time = update.stop_time_update.iter().any(|s| {
@@ -493,7 +505,7 @@ pub fn cycle_summary(journeys: usize, feed: &FeedMessage, degraded: bool, millis
         }
     }
     format!(
-        "[Trips] cycle: {journeys} SIRI journeys | feed {} entities ({realtime} with real-time, {added} ADDED, {canceled} CANCELED){} | {:.1} s",
+        "[Trips] cycle: {journeys} SIRI journeys | feed {} entities ({realtime} with real-time, {added} NEW, {canceled} CANCELED){} | {:.1} s",
         feed.entity.len(),
         if degraded { " | DEGRADED (no real-time)" } else { "" },
         millis as f64 / 1000.0
@@ -634,7 +646,7 @@ impl Generator {
             .collect();
         let claimed = matched.len();
         let matched = self.resolve_claims(gtfs, matched);
-        monitor::set_quality(self.quality(&matched, claimed, duplicates, now));
+        monitor::set_quality(self.quality(gtfs, &matched, claimed, duplicates, now));
 
         let implausible = AtomicUsize::new(0);
         let built: Vec<(FeedEntity, &Matched)> = matched
@@ -690,8 +702,7 @@ impl Generator {
         let mut main = beta.clone();
         for update in main.entity.iter_mut().filter_map(|e| e.trip_update.as_mut()) {
             if relationship(&update.trip) == TripRelationship::Replacement {
-                #[allow(deprecated)]
-                update.trip.set_schedule_relationship(TripRelationship::Added);
+                update.trip.set_schedule_relationship(TripRelationship::New);
             }
         }
         self.add_platforms(gtfs, &mut main, payload);
@@ -699,14 +710,43 @@ impl Generator {
     }
 
     /// What could not be published as SIRI gave it.
-    fn quality(&self, matched: &[Matched], claimed: usize, duplicates: usize, now: i64) -> monitor::Quality {
+    fn quality(
+        &self,
+        gtfs: &Gtfs,
+        matched: &[Matched],
+        claimed: usize,
+        duplicates: usize,
+        now: i64,
+    ) -> monitor::Quality {
         const LISTED: usize = 2000;
         let issue = |p: &Prepared, delay: Option<i64>| monitor::Issue {
             line: p.line_id.clone(),
             vehicle: p.vehicle_id.to_owned(),
             destination: p.destination.clone(),
             delay_minutes: delay.map(|d| d / 60),
+            reason: None,
         };
+        let why = |p: &Prepared| {
+            gtfs.why_unmatched(&Query {
+                route_id: &p.line_id,
+                calls: p.preferred_calls(),
+                arrival: p.by_arrival(),
+                destination: p.destination.as_deref(),
+                headsign: None,
+                direction_id: None,
+                excluded: &HashSet::new(),
+            })
+            .code()
+        };
+        let lost: HashSet<&str> = matched
+            .iter()
+            .filter(|m| m.trip_id.is_none())
+            .map(|m| m.prepared.line_id.as_str())
+            .collect();
+        let mut line_journeys = BTreeMap::new();
+        for m in matched.iter().filter(|m| lost.contains(m.prepared.line_id.as_str())) {
+            *line_journeys.entry(m.prepared.line_id.clone()).or_default() += 1;
+        }
         monitor::Quality {
             at: now,
             journeys: claimed,
@@ -717,8 +757,12 @@ impl Generator {
                 .iter()
                 .filter(|m| m.trip_id.is_none())
                 .take(LISTED)
-                .map(|m| issue(&m.prepared, None))
+                .map(|m| monitor::Issue {
+                    reason: Some(why(&m.prepared)),
+                    ..issue(&m.prepared, None)
+                })
                 .collect(),
+            line_journeys,
             implausible: matched
                 .iter()
                 .filter(|m| m.trip_id.is_some())

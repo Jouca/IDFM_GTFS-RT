@@ -511,7 +511,7 @@ impl Network {
                     let line = catalog.route_index.get(&i.line).map(|&r| badge(catalog, r));
                     let destination = i.destination.as_ref().and_then(|d| catalog.stop_index.get(d));
                     json!({
-                        "line": line, "lineId": i.line, "vehicle": i.vehicle, "delay": i.delay_minutes,
+                        "line": line, "lineId": i.line, "vehicle": i.vehicle, "delay": i.delay_minutes, "reason": i.reason,
                         "destination": destination.map(|&s| &catalog.stops[s as usize].name),
                     })
                 })
@@ -520,6 +520,7 @@ impl Network {
         Some(json!({
             "at": quality.at, "journeys": quality.journeys, "duplicates": quality.duplicates, "dropped": quality.dropped,
             "unmatchedTotal": quality.unmatched_total, "unmatched": issues(&quality.unmatched), "implausible": issues(&quality.implausible),
+            "lineJourneys": quality.line_journeys,
             "silent": silent, "late": late, "canceled": canceled,
         }))
     }

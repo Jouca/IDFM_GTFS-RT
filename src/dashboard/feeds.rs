@@ -81,8 +81,7 @@ fn trips(message: &FeedMessage) -> Trips {
         let skipped = |s: &trip_update::StopTimeUpdate| s.schedule_relationship == Some(Stop::Skipped as i32);
         out.skipped_stops += update.stop_time_update.iter().filter(|s| skipped(s)).count();
         match update.trip.schedule_relationship.and_then(|r| Trip::try_from(r).ok()) {
-            #[allow(deprecated)]
-            Some(Trip::Added) => out.added += 1,
+            Some(Trip::New) => out.added += 1,
             Some(Trip::Canceled) => out.canceled += 1,
             _ => {
                 let timed = update.stop_time_update.iter().any(|s| {
