@@ -25,7 +25,7 @@ services:
       - traefik.http.services.gtfs.loadbalancer.server.port=8507
 
   # Optional: the MobilityData GTFS-RT validator, shown on the dashboard. It takes about
-  # 7 GB of memory for a minute or two at each run. Enable with COMPOSE_PROFILES=validator.
+  # 7 GB of memory for about three minutes at each run. Enable with COMPOSE_PROFILES=validator.
   validator:
     image: ghcr.io/mobilitydata/gtfs-realtime-validator:latest
     container_name: gtfs_validator

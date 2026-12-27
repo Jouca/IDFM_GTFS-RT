@@ -56,6 +56,15 @@ Free to use, no key needed:
   <img src="docs/line-plan.png" alt="Plan of line P in the dashboard, with its vehicles" width="800">
 </div>
 
+### 📈 A day of real time
+
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/realtime-dark.svg">
+    <img src="docs/realtime-light.svg" alt="Trips with real-time data over 26 and 27 December 2026: from about 8,700 in the early evening down to about 500 at night" width="800">
+  </picture>
+</div>
+
 ## 🚀 Run your own
 
 You need Docker and a [PRIM](https://prim.iledefrance-mobilites.fr/) API key. Count 4 GB of free memory.
@@ -195,14 +204,16 @@ If the enrichment fails, the source archive is served as is. If SIRI is unavaila
 
 ### 🧠 Memory
 
-With the IDFM timetable (14.5 million stop times) and a simulated SIRI-Lite payload of 30,000 journeys, the service uses 1.6 to 2.8 GB, with peaks up to 3.4 GB while a new GTFS replaces the old one. `docker-compose.yml` limits it to 6 GB.
+In production in December 2026 (14.4 million stop times, about 7,800 SIRI-Lite journeys a cycle), the service takes about 2 GB: 1.9 GB as a median and 2.5 GB at most over 21 hours, sampled every minute.
+
+Allow for more: short peaks can escape the sampling, and the old and the new timetable are both in memory while one replaces the other. An earlier stress test with 30,000 journeys reached 3.4 GB. Keep 4 GB free; `docker-compose.yml` sets the limit at 6 GB.
 
 ### ✅ Feed validation
 
 An optional container runs the [MobilityData validator](https://github.com/MobilityData/gtfs-realtime-validator) on both feeds every 6 hours, and the dashboard shows the result.
 
 > [!WARNING]
-> Each run takes about 7 GB of memory for a minute or two.
+> Each run takes up to 7 GB of memory for about three minutes.
 
 To enable it, add `COMPOSE_PROFILES=validator` to `.env`, then `docker compose up -d`. The container also accepts `VALIDATION_HOURS` and `VALIDATION_HEAP`.
 
